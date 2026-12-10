@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Venom</string>
+    <string name="game_title">VENOM</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="play_now">PLAY ARENA</string>
+    <string name="multiplayer">MULTIPLAYER</string>
+    <string name="game_modes">GAME MODES</string>
+    <string name="snake_shop">SNAKE SHOP</string>
+    <string name="customize">CUSTOMIZE</string>
+    <string name="leaderboard_profile">PROFILE &amp; RANKS</string>
+    <string name="settings">SETTINGS</string>
+    <string name="boost">BOOST</string>
+    <string name="pause">Pause</string>
+    <string name="resume">RESUME</string>
+    <string name="play_again">PLAY AGAIN</string>
+    <string name="main_menu">MAIN MENU</string>
+    <string name="bluetooth_multiplayer">BLUETOOTH MULTIPLAYER</string>
+    <string name="offline_ready">OFFLINE READY</string>
+</resources>

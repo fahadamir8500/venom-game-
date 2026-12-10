@@ -1,0 +1,6 @@
+{
+  "name": "Venom",
+  "description": "Venom — 3D serpent survival arena game with smooth physics, intelligent AI opponents, offline Bluetooth and online multiplayer, customizable skins, and themed 3D arenas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,950 @@
+package com.example.ui
+
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.data.BluetoothLobbyState
+import com.example.data.BtDeviceItem
+import com.example.model.ArenaTheme
+import com.example.model.MultiplayerRoom
+import com.example.model.RoomPlayer
+import com.example.model.UiState
+
+@Composable
+fun MultiplayerScreen(
+    onlineUserId: String?,
+    btLobby: BluetoothLobbyState,
+    btPairedDevices: List<BtDeviceItem>,
+    btDiscoveredDevices: List<BtDeviceItem>,
+    btScanning: Boolean,
+    btConnecting: Boolean,
+    btSupported: Boolean,
+    btEnabled: Boolean,
+    btHasPermissions: Boolean,
+    btRequiredPermissions: Array<String>,
+    onRefreshBtDevices: () -> Unit,
+    onStartBtScan: () -> Unit,
+    onHostBtArena: () -> Unit,
+    onJoinBtDevice: (String) -> Unit,
+    onUpdateBtArena: (ArenaTheme, Boolean) -> Unit,
+    onToggleBtReady: (Boolean) -> Unit,
+    onStartBtMatch: () -> Unit,
+    onLeaveBtSession: () -> Unit,
+    activeRoom: MultiplayerRoom?,
+    roomPlayers: List<RoomPlayer>,
+    publicRoomsState: UiState<List<MultiplayerRoom>>,
+    countdownSeconds: Int?,
+    busy: Boolean,
+    onSignInOnline: () -> Unit,
+    onQuickMatch: () -> Unit,
+    onCreatePrivateRoom: () -> Unit,
+    onJoinRoomCode: (String) -> Unit,
+    onToggleReady: (Boolean) -> Unit,
+    onChangeRoomArena: (ArenaTheme) -> Unit,
+    onStartMatch: () -> Unit,
+    onLeaveRoom: () -> Unit,
+    onBack: () -> Unit,
+) {
+    BackHandler {
+        when {
+            btLobby.active -> onLeaveBtSession()
+            activeRoom != null -> onLeaveRoom()
+            else -> onBack()
+        }
+    }
+
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Bluetooth (Offline), 1 = Online Cloud
+    var joinCodeInput by remember { mutableStateOf("") }
+    var permissionGrantedState by remember(btHasPermissions) { mutableStateOf(btHasPermissions) }
+    var btEnabledState by remember(btEnabled) { mutableStateOf(btEnabled) }
+    var pendingBtAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val btEnableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        btEnabledState = true
+        onRefreshBtDevices()
+        pendingBtAction?.invoke()
+        pendingBtAction = null
+    }
+
+    val btDiscoverableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results.values.all { it }
+        permissionGrantedState = granted
+        if (granted) {
+            onRefreshBtDevices()
+            pendingBtAction?.invoke()
+        }
+        pendingBtAction = null
+    }
+
+    fun runWithBluetoothReady(action: () -> Unit) {
+        if (!permissionGrantedState) {
+            pendingBtAction = action
+            permissionLauncher.launch(btRequiredPermissions)
+            return
+        }
+        if (!btEnabledState) {
+            pendingBtAction = action
+            btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            return
+        }
+        action()
+    }
+
+    val activeCountdown = btLobby.countdownSec ?: countdownSeconds
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = {
+                        when {
+                            btLobby.active -> onLeaveBtSession()
+                            activeRoom != null -> onLeaveRoom()
+                            else -> onBack()
+                        }
+                    },
+                    modifier = Modifier.size(48.dp).testTag("mp_back_button"),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Text("MULTIPLAYER ARENA", style = MaterialTheme.typography.titleLarge)
+            }
+
+            if (!btLobby.active && activeRoom == null) {
+                Spacer(Modifier.height(6.dp))
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+                ) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        modifier = Modifier.testTag("mp_tab_bluetooth"),
+                        text = { Text("Bluetooth (Offline)") },
+                        icon = { Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        modifier = Modifier.testTag("mp_tab_online"),
+                        text = { Text("Online Cloud") },
+                        icon = { Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            when {
+                btLobby.active -> {
+                    BluetoothLobbyContent(
+                        btLobby = btLobby,
+                        onMakeDiscoverable = {
+                            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+                            }
+                            btDiscoverableLauncher.launch(intent)
+                        },
+                        onUpdateArena = onUpdateBtArena,
+                        onToggleReady = onToggleBtReady,
+                        onStartMatch = onStartBtMatch,
+                        onLeave = onLeaveBtSession,
+                    )
+                }
+
+                activeRoom != null && onlineUserId != null -> {
+                    OnlineRoomLobbyContent(
+                        currentUserId = onlineUserId,
+                        activeRoom = activeRoom,
+                        roomPlayers = roomPlayers,
+                        onToggleReady = onToggleReady,
+                        onChangeRoomArena = onChangeRoomArena,
+                        onStartMatch = onStartMatch,
+                        onLeaveRoom = onLeaveRoom,
+                    )
+                }
+
+                selectedTab == 0 -> {
+                    BluetoothSetupContent(
+                        btSupported = btSupported,
+                        permissionGranted = permissionGrantedState,
+                        btEnabled = btEnabledState,
+                        scanning = btScanning,
+                        connecting = btConnecting,
+                        pairedDevices = btPairedDevices,
+                        discoveredDevices = btDiscoveredDevices,
+                        onRequestPermissions = { permissionLauncher.launch(btRequiredPermissions) },
+                        onEnableBluetooth = { btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) },
+                        onMakeDiscoverable = {
+                            runWithBluetoothReady {
+                                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+                                }
+                                btDiscoverableLauncher.launch(intent)
+                            }
+                        },
+                        onHostArena = { runWithBluetoothReady(onHostBtArena) },
+                        onScanDevices = { runWithBluetoothReady(onStartBtScan) },
+                        onJoinDevice = { addr -> runWithBluetoothReady { onJoinBtDevice(addr) } },
+                    )
+                }
+
+                else -> {
+                    OnlineLobbyBrowserContent(
+                        isSignedIn = onlineUserId != null,
+                        publicRoomsState = publicRoomsState,
+                        busy = busy,
+                        joinCodeInput = joinCodeInput,
+                        onJoinCodeChange = { joinCodeInput = it },
+                        onSignInOnline = onSignInOnline,
+                        onQuickMatch = onQuickMatch,
+                        onCreatePrivateRoom = onCreatePrivateRoom,
+                        onJoinRoomCode = onJoinRoomCode,
+                    )
+                }
+            }
+        }
+
+        if (activeCountdown != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC070B14)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("MATCH STARTING", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.secondary)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "$activeCountdown",
+                        style = MaterialTheme.typography.displayLarge,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BluetoothSetupContent(
+    btSupported: Boolean,
+    permissionGranted: Boolean,
+    btEnabled: Boolean,
+    scanning: Boolean,
+    connecting: Boolean,
+    pairedDevices: List<BtDeviceItem>,
+    discoveredDevices: List<BtDeviceItem>,
+    onRequestPermissions: () -> Unit,
+    onEnableBluetooth: () -> Unit,
+    onMakeDiscoverable: () -> Unit,
+    onHostArena: () -> Unit,
+    onScanDevices: () -> Unit,
+    onJoinDevice: (String) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        if (!btSupported) {
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                    Text(
+                        "Bluetooth hardware was not detected on this device.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Offline Bluetooth Arena", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Play 100% offline with nearby friends! One player taps Host Arena, and nearby friends scan or tap the paired device to join.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    if (!permissionGranted || !btEnabled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!permissionGranted) {
+                                Button(
+                                    onClick = onRequestPermissions,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("bt_grant_permission_button"),
+                                ) {
+                                    Text("ALLOW BLUETOOTH", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            if (!btEnabled) {
+                                OutlinedButton(
+                                    onClick = onEnableBluetooth,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("bt_enable_button"),
+                                ) {
+                                    Text("TURN ON BT", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onHostArena,
+                            enabled = btSupported && !connecting,
+                            modifier = Modifier.weight(1f).height(50.dp).testTag("bt_host_button"),
+                        ) {
+                            Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("HOST ARENA", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = onScanDevices,
+                            enabled = btSupported && !scanning && !connecting,
+                            modifier = Modifier.weight(1f).height(50.dp).testTag("bt_scan_button"),
+                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.tertiary),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (scanning) "SCANNING..." else "SCAN NEARBY", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onMakeDiscoverable,
+                        enabled = btSupported,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bt_discoverable_button"),
+                    ) {
+                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("MAKE THIS PHONE DISCOVERABLE (5 MIN)", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    if (connecting || scanning) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(
+                                if (connecting) "Connecting to Bluetooth host..." else "Scanning for nearby Bluetooth players...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (discoveredDevices.isNotEmpty()) {
+            item {
+                Text("DISCOVERED NEARBY DEVICES", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+            }
+            items(discoveredDevices, key = { "disc_${it.address}" }) { dev ->
+                BluetoothDeviceCard(dev = dev, onConnect = { onJoinDevice(dev.address) })
+            }
+        }
+
+        item {
+            Text("PAIRED BLUETOOTH DEVICES", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        if (pairedDevices.isEmpty()) {
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Text(
+                        text = if (permissionGranted) "No paired devices yet. Tap Scan Nearby or pair via Android Bluetooth settings."
+                        else "Grant Nearby Devices permission to view paired friends.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        } else {
+            items(pairedDevices, key = { "pair_${it.address}" }) { dev ->
+                BluetoothDeviceCard(dev = dev, onConnect = { onJoinDevice(dev.address) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun BluetoothDeviceCard(dev: BtDeviceItem, onConnect: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onConnect),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.Bluetooth, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(dev.name, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${dev.address} • ${if (dev.paired) "Paired" else "Nearby"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text("CONNECT", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun BluetoothLobbyContent(
+    btLobby: BluetoothLobbyState,
+    onMakeDiscoverable: () -> Unit,
+    onUpdateArena: (ArenaTheme, Boolean) -> Unit,
+    onToggleReady: (Boolean) -> Unit,
+    onStartMatch: () -> Unit,
+    onLeave: () -> Unit,
+) {
+    val currentArena = ArenaTheme.fromId(btLobby.arenaId)
+    Column(
+        modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("BLUETOOTH LOBBY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                        Text(btLobby.roomLabel, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.tertiary)
+                    }
+                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                        Text(
+                            text = "${btLobby.players.size} CONNECTED",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Text("Arena: ${currentArena.displayName}", style = MaterialTheme.typography.bodyMedium)
+
+                if (btLobby.isHost) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ArenaTheme.entries) { arena ->
+                            val selected = arena == currentArena
+                            Surface(
+                                onClick = { onUpdateArena(arena, btLobby.fillWithBots) },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                            ) {
+                                Text(arena.displayName, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Fill Arena with AI Bots", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = btLobby.fillWithBots,
+                            onCheckedChange = { onUpdateArena(currentArena, it) },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onMakeDiscoverable,
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                    ) {
+                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("MAKE DISCOVERABLE FOR FRIENDS", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        Text("BLUETOOTH PLAYERS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(btLobby.players, key = { it.userId }) { player ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Text(
+                                text = player.displayName + if (player.userId == btLobby.hostId) " (Host)" else "",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text("Skin: ${player.skinId}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = if (player.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (player.ready) "READY" else "WAITING",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (player.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = onLeave,
+                modifier = Modifier.height(52.dp).testTag("bt_leave_button"),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Leave Bluetooth session")
+                Spacer(Modifier.width(6.dp))
+                Text("LEAVE")
+            }
+
+            if (btLobby.isHost) {
+                Button(
+                    onClick = onStartMatch,
+                    modifier = Modifier.weight(1f).height(52.dp).testTag("bt_start_match_button"),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("START BLUETOOTH MATCH", style = MaterialTheme.typography.labelLarge)
+                }
+            } else {
+                var guestReady by remember { mutableStateOf(true) }
+                Button(
+                    onClick = {
+                        guestReady = !guestReady
+                        onToggleReady(guestReady)
+                    },
+                    modifier = Modifier.weight(1f).height(52.dp).testTag("bt_ready_button"),
+                ) {
+                    Text(if (guestReady) "READY ✓ (WAIT FOR HOST)" else "MARK READY", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineLobbyBrowserContent(
+    isSignedIn: Boolean,
+    publicRoomsState: UiState<List<MultiplayerRoom>>,
+    busy: Boolean,
+    joinCodeInput: String,
+    onJoinCodeChange: (String) -> Unit,
+    onSignInOnline: () -> Unit,
+    onQuickMatch: () -> Unit,
+    onCreatePrivateRoom: () -> Unit,
+    onJoinRoomCode: (String) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        if (!isSignedIn) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.Public, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(40.dp))
+                        Text("Optional Internet Multiplayer", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Offline Solo & Bluetooth Multiplayer work without an account. Sign in with Google when online to access global cloud rooms.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Button(
+                            onClick = onSignInOnline,
+                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("mp_online_signin_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("SIGN IN WITH GOOGLE", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Quick Matchmaking & Private Rooms", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Compete with signed-in players over the internet via live Firestore synchronization.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = onQuickMatch,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f).height(50.dp).testTag("mp_quick_match_button"),
+                            ) {
+                                Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("QUICK MATCH", style = MaterialTheme.typography.labelLarge)
+                            }
+                            OutlinedButton(
+                                onClick = onCreatePrivateRoom,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f).height(50.dp).testTag("mp_create_private_button"),
+                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.tertiary),
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("PRIVATE ROOM", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Join by Room Code", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = joinCodeInput,
+                                onValueChange = { onJoinCodeChange(it.uppercase().take(12)) },
+                                label = { Text("Enter Code (e.g. A7K9M2)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("mp_join_code_input"),
+                            )
+                            Button(
+                                onClick = { onJoinRoomCode(joinCodeInput) },
+                                enabled = !busy && joinCodeInput.trim().length >= 4,
+                                modifier = Modifier.height(52.dp).testTag("mp_join_code_button"),
+                            ) {
+                                Text("JOIN", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text("OPEN PUBLIC ROOMS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            when (publicRoomsState) {
+                is UiState.Loading -> item {
+                    Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                is UiState.Error -> item {
+                    Text(publicRoomsState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+                is UiState.Success -> {
+                    val rooms = publicRoomsState.data
+                    if (rooms.isEmpty()) {
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Icon(Icons.Filled.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(34.dp))
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("No open public rooms right now", style = MaterialTheme.typography.titleMedium)
+                                    Text("Tap Quick Match to open a new public arena lobby.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    } else {
+                        items(rooms) { room ->
+                            val arena = ArenaTheme.fromId(room.arenaId)
+                            Card(
+                                modifier = Modifier.fillMaxWidth().clickable { onJoinRoomCode(room.roomCode) },
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column {
+                                        Text("Room ${room.roomCode}", style = MaterialTheme.typography.titleMedium)
+                                        Text("${arena.displayName} • ${room.memberUids.size}/${room.maxPlayers} players", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text("JOIN", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineRoomLobbyContent(
+    currentUserId: String,
+    activeRoom: MultiplayerRoom,
+    roomPlayers: List<RoomPlayer>,
+    onToggleReady: (Boolean) -> Unit,
+    onChangeRoomArena: (ArenaTheme) -> Unit,
+    onStartMatch: () -> Unit,
+    onLeaveRoom: () -> Unit,
+) {
+    val isHost = activeRoom.hostId == currentUserId
+    val localPlayer = roomPlayers.firstOrNull { it.userId == currentUserId }
+    val currentArena = ArenaTheme.fromId(activeRoom.arenaId)
+
+    Column(
+        modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("ROOM CODE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(activeRoom.roomCode, style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.tertiary)
+                    }
+                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                        Text(
+                            text = "${roomPlayers.size}/${activeRoom.maxPlayers} PLAYERS",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Arena: ${currentArena.displayName}", style = MaterialTheme.typography.bodyMedium)
+                if (isHost) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ArenaTheme.entries) { arena ->
+                            val selected = arena == currentArena
+                            Surface(
+                                onClick = { onChangeRoomArena(arena) },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                            ) {
+                                Text(arena.displayName, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text("CONTENDERS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(roomPlayers) { player ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, if (player.userId == currentUserId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Text(player.displayName + if (player.userId == activeRoom.hostId) " (Host)" else "", style = MaterialTheme.typography.titleMedium)
+                            Text("Skin: ${player.skinId}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = if (player.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (player.ready) "READY" else "WAITING",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (player.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = onLeaveRoom,
+                modifier = Modifier.height(52.dp).testTag("mp_leave_room_button"),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Leave room")
+                Spacer(Modifier.width(6.dp))
+                Text("LEAVE")
+            }
+
+            if (!isHost) {
+                val isReady = localPlayer?.ready == true
+                Button(
+                    onClick = { onToggleReady(!isReady) },
+                    modifier = Modifier.weight(1f).height(52.dp).testTag("mp_ready_button"),
+                ) {
+                    Text(if (isReady) "READY ✓" else "MARK READY", style = MaterialTheme.typography.labelLarge)
+                }
+            } else {
+                Button(
+                    onClick = onStartMatch,
+                    modifier = Modifier.weight(1f).height(52.dp).testTag("mp_start_match_button"),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("START MATCH", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}

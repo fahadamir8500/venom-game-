@@ -1,0 +1,124 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated player progression, coin balance, stats, and unlocked/equipped snake customization items.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the player." },
+        "displayName": { "type": "string", "description": "In-game player display name." },
+        "totalGames": { "type": "integer", "description": "Total completed matches." },
+        "bestScore": { "type": "integer", "description": "Highest score achieved." },
+        "highestLength": { "type": "integer", "description": "Longest snake length achieved." },
+        "totalCoins": { "type": "integer", "description": "Spendable coin balance." },
+        "totalVictories": { "type": "integer", "description": "Total matches won." },
+        "unlockedSkins": { "type": "array", "description": "Unlocked skin IDs." },
+        "unlockedEyes": { "type": "array", "description": "Unlocked eye style IDs." },
+        "unlockedAccessories": { "type": "array", "description": "Unlocked head accessory IDs." },
+        "unlockedTrails": { "type": "array", "description": "Unlocked boost trail IDs." },
+        "equippedSkin": { "type": "string", "description": "Currently equipped skin ID." },
+        "equippedEye": { "type": "string", "description": "Currently equipped eye style ID." },
+        "equippedAccessory": { "type": "string", "description": "Currently equipped accessory ID." },
+        "equippedTrail": { "type": "string", "description": "Currently equipped boost trail ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of profile creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "userId", "displayName", "totalGames", "bestScore", "highestLength",
+        "totalCoins", "totalVictories", "unlockedSkins", "unlockedEyes",
+        "unlockedAccessories", "unlockedTrails", "equippedSkin", "equippedEye",
+        "equippedAccessory", "equippedTrail", "createdAt", "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public non-PII hall of fame record keyed by userId.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "bestScore": { "type": "integer" },
+        "highestLength": { "type": "integer" },
+        "totalVictories": { "type": "integer" },
+        "equippedSkin": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "visibility", "bestScore", "highestLength", "totalVictories", "equippedSkin", "createdAt", "updatedAt"]
+    },
+    "MultiplayerRoom": {
+      "title": "MultiplayerRoom",
+      "description": "Real-time online multiplayer or private room lobby and match metadata.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "hostId": { "type": "string" },
+        "arenaId": { "type": "string", "enum": ["classic_dark", "neon", "jungle", "golden", "space"] },
+        "mode": { "type": "string", "enum": ["multiplayer_battle", "private_room"] },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "status": { "type": "string", "enum": ["waiting", "countdown", "playing", "finished"] },
+        "maxPlayers": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "winnerUid": { "type": "string" },
+        "winnerName": { "type": "string" },
+        "matchDurationSec": { "type": "integer" },
+        "countdownStartedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomCode", "hostId", "arenaId", "mode", "visibility", "status", "maxPlayers", "memberUids", "matchDurationSec", "createdAt", "updatedAt"]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "Live synchronized snake state for a player inside a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "memberUids": { "type": "array" },
+        "displayName": { "type": "string" },
+        "skinId": { "type": "string" },
+        "eyeId": { "type": "string" },
+        "accessoryId": { "type": "string" },
+        "trailId": { "type": "string" },
+        "ready": { "type": "boolean" },
+        "alive": { "type": "boolean" },
+        "boosting": { "type": "boolean" },
+        "posX": { "type": "number" },
+        "posZ": { "type": "number" },
+        "angle": { "type": "number" },
+        "length": { "type": "integer" },
+        "score": { "type": "integer" },
+        "kills": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "roomId", "visibility", "memberUids", "displayName",
+        "skinId", "eyeId", "accessoryId", "trailId", "ready", "alive",
+        "boosting", "posX", "posZ", "angle", "length", "score", "kills",
+        "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only player profile, coins, progression, and unlocked cosmetics."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public hall-of-fame records, writable only by the owning player."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MultiplayerRoom" },
+      "description": "Real-time multiplayer match rooms and private code lobbies."
+    },
+    "/rooms/{roomId}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Per-player live snake transform and score state within a multiplayer room."
+    }
+  }
+}

@@ -85,7 +85,9 @@ abstract class SnakeArenaDatabase : RoomDatabase() {
                     context.applicationContext,
                     SnakeArenaDatabase::class.java,
                     "snake_arena_offline.db",
-                ).build().also { instance = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build().also { instance = it }
             }
     }
 }

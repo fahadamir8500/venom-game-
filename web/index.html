@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#070B14" />
+  <meta name="description" content="VENOM - 3D Serpent Arena. Fast, responsive 3D snake survival game playable in any browser." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Venom" />
+
+  <meta property="og:title" content="VENOM — 3D Serpent Arena" />
+  <meta property="og:description" content="Play VENOM instantly in your browser! Grow massive, collect rare golden fruits & coins, outmaneuver AI serpents, and unlock 3D skins." />
+  <meta property="og:image" content="./assets/images/img_venom_logo.jpg" />
+  <meta property="og:type" content="website" />
+
+  <title>VENOM — 3D Serpent Arena</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="app-root">
+    <!-- Loading Screen -->
+    <div id="loading-screen" class="overlay-full">
+      <img src="./assets/images/img_venom_logo.jpg" alt="Venom 3D Serpent Arena" class="loading-logo" />
+      <h1 class="wordmark" style="margin-top: 0;">VENOM</h1>
+      <p class="subwordmark">LOADING 3D ARENA...</p>
+      <div class="progress-track"><div id="loading-progress" class="progress-fill"></div></div>
+    </div>
+
+    <!-- Error Fallback -->
+    <div id="error-overlay" class="overlay-full hidden">
+      <h2 class="modal-title" style="color: var(--danger);">UNABLE TO START ARENA</h2>
+      <p id="error-message" style="color: var(--text-secondary); max-width: 360px;"></p>
+      <button id="error-reload-btn" class="btn btn-primary" style="max-width: 240px;">RELOAD VENOM</button>
+    </div>
+
+    <!-- Shared Live 3D Arena / Shop Pedestal Canvas -->
+    <canvas id="arena-canvas"></canvas>
+    <div id="menu-scrim" class="scrim"></div>
+
+    <!-- MAIN MENU -->
+    <section id="menu-screen" class="screen active">
+      <div class="menu-container">
+        <header class="top-bar">
+          <button id="btn-open-profile" class="pill-btn profile-pill" aria-label="Profile and Ranks">
+            <span class="avatar-circle">V</span>
+            <span class="profile-text">
+              <span id="menu-player-name" class="profile-name">VenomPlayer</span>
+              <span id="menu-best-score" class="profile-best">Best: 0</span>
+            </span>
+          </button>
+
+          <div class="top-actions">
+            <button id="btn-open-coins-shop" class="pill-btn coins-pill" aria-label="Coins and Shop">
+              <span>&#9679;</span>
+              <span id="menu-total-coins">120</span>
+            </button>
+            <button id="btn-share-link" class="icon-circle-btn primary-tint" aria-label="Share Venom Game Link" title="Share Game Link">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z"/></svg>
+            </button>
+            <button id="btn-open-settings" class="icon-circle-btn" aria-label="Settings" title="Settings">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.31-.07.64-.07.94s.02.63.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="hero-brand">
+          <div class="hero-logo-wrap">
+            <img src="./assets/images/img_venom_logo.jpg" alt="Venom logo" />
+          </div>
+          <h1 class="wordmark">VENOM</h1>
+          <p class="subwordmark">3D SERPENT ARENA</p>
+          <span class="badge-chip">INSTANT WEB PLAY • MOBILE &amp; DESKTOP READY</span>
+        </div>
+
+        <div class="section-block">
+          <p class="section-label">GAME MODES</p>
+          <div id="mode-list" class="h-scroll"></div>
+        </div>
+
+        <div class="section-block">
+          <p class="section-label">SELECT 3D ARENA</p>
+          <div id="arena-list" class="h-scroll"></div>
+        </div>
+
+        <div class="cta-stack">
+          <button id="btn-play-now" class="btn btn-primary">PLAY NOW</button>
+
+          <div class="tile-row">
+            <button id="btn-nav-shop" class="action-tile" style="color: var(--tertiary);">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm6 16H6V8h2v2c0 .55.45 1 1 1s1-.45 1-1V8h4v2c0 .55.45 1 1 1s1-.45 1-1V8h2v12z"/></svg>
+              <span style="color: var(--text-primary);">Venom Shop</span>
+            </button>
+            <button id="btn-nav-customize" class="action-tile" style="color: var(--primary);">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>
+              <span style="color: var(--text-primary);">Customize</span>
+            </button>
+            <button id="btn-nav-ranks" class="action-tile" style="color: var(--secondary);">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>
+              <span style="color: var(--text-primary);">Ranks</span>
+            </button>
+          </div>
+
+          <button id="btn-share-pill" class="btn btn-outline">SHARE VENOM GAME LINK</button>
+          <button id="btn-install-pwa" class="btn btn-secondary-outline" style="display: none;">INSTALL VENOM APP (PWA)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- GAMEPLAY HUD -->
+    <div id="wall-danger" class="wall-danger-vignette"></div>
+    <section id="hud-screen" class="screen">
+      <div class="hud-top">
+        <div class="hud-leaderboard">
+          <div id="hud-lb-title" class="hud-lb-title">LEADERBOARD (1/13)</div>
+          <div id="hud-lb-rows"></div>
+        </div>
+
+        <div class="hud-center-stats">
+          <div class="hud-metric">
+            <span class="lbl">SCORE</span>
+            <span id="hud-score" class="val" style="color: var(--primary);">0</span>
+          </div>
+          <div class="hud-metric">
+            <span class="lbl">LEN</span>
+            <span id="hud-len" class="val" style="color: var(--secondary);">10</span>
+          </div>
+          <div class="hud-metric">
+            <span class="lbl">COINS</span>
+            <span id="hud-coins" class="val" style="color: var(--tertiary);">0</span>
+          </div>
+          <div id="hud-timer-wrap" class="hud-metric" style="display: none;">
+            <span class="lbl">TIME</span>
+            <span id="hud-timer" class="val">2:00</span>
+          </div>
+        </div>
+
+        <div class="hud-right">
+          <div class="minimap-wrap">
+            <canvas id="minimap-canvas" width="116" height="116"></canvas>
+          </div>
+          <button id="btn-mute" class="icon-circle-btn" aria-label="Toggle Sound" style="background: rgba(10,16,29,0.76);">
+            <svg id="icon-sound-on" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+            <svg id="icon-sound-off" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
+          </button>
+          <button id="btn-pause" class="icon-circle-btn" aria-label="Pause" style="background: rgba(10,16,29,0.76);">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="hud-bottom">
+        <div id="joystick-zone">
+          <canvas id="joystick-canvas"></canvas>
+        </div>
+        <div class="boost-wrap">
+          <button id="btn-boost" class="boost-btn" aria-label="Boost">
+            <canvas id="boost-ring-canvas" width="184" height="184"></canvas>
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" style="z-index:1;"><path d="M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66.19-.34.05-.08.07-.12C8.48 10.94 10.42 7.54 13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15C12.96 17.55 11 21 11 21z"/></svg>
+            <span class="boost-label">BOOST</span>
+          </button>
+        </div>
+      </div>
+      <div class="controls-hint">Drag / Joystick / WASD to steer • Hold BOOST or Spacebar</div>
+    </section>
+
+    <!-- SHOP / CUSTOMIZE -->
+    <section id="shop-screen" class="screen sub-screen shop-transparent">
+      <div class="sub-header">
+        <div class="sub-header-left">
+          <button id="btn-shop-back" class="icon-circle-btn" aria-label="Back">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+          </button>
+          <h2 class="sub-title">VENOM CUSTOMIZATION</h2>
+        </div>
+        <div class="pill-btn coins-pill">
+          <span>&#9679;</span>
+          <span id="shop-total-coins">120</span>
+        </div>
+      </div>
+
+      <div id="shop-orbit-area" class="shop-orbit-area">
+        <span class="orbit-hint-chip">Drag to rotate 3D snake preview</span>
+      </div>
+
+      <div class="shop-panel">
+        <div class="tabs">
+          <button class="tab-btn active" data-shop-tab="0">Skins</button>
+          <button class="tab-btn" data-shop-tab="1">Eyes</button>
+          <button class="tab-btn" data-shop-tab="2">Headwear</button>
+          <button class="tab-btn" data-shop-tab="3">Trails</button>
+        </div>
+        <div id="shop-list" class="scroll-list"></div>
+      </div>
+    </section>
+
+    <!-- PROFILE & RANKS -->
+    <section id="profile-screen" class="screen sub-screen">
+      <div class="sub-header">
+        <div class="sub-header-left">
+          <button id="btn-profile-back" class="icon-circle-btn" aria-label="Back">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+          </button>
+          <h2 class="sub-title">PROFILE &amp; RANKS</h2>
+        </div>
+      </div>
+
+      <div class="scroll-list">
+        <div class="card-box">
+          <p class="section-label" style="margin:0;">PLAYER IDENTITY</p>
+          <div style="display:flex; gap:8px;">
+            <input id="input-player-name" type="text" maxlength="16" placeholder="Enter Venom name" />
+            <button id="btn-save-name" class="btn btn-primary" style="width:auto; height:46px; padding:0 18px;">SAVE</button>
+          </div>
+          <div class="stat-grid-3">
+            <div class="stat-cell"><div id="stat-best-score" class="v">0</div><div class="k">BEST SCORE</div></div>
+            <div class="stat-cell"><div id="stat-max-len" class="v">10</div><div class="k">MAX LEN</div></div>
+            <div class="stat-cell"><div id="stat-wins" class="v">0/0</div><div class="k">WINS</div></div>
+          </div>
+        </div>
+
+        <p class="section-label">LOCAL HIGH SCORES</p>
+        <div id="leaderboard-list" style="display:flex; flex-direction:column; gap:8px;"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="settings-screen" class="screen sub-screen">
+      <div class="sub-header">
+        <div class="sub-header-left">
+          <button id="btn-settings-back" class="icon-circle-btn" aria-label="Back">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+          </button>
+          <h2 class="sub-title">GAME SETTINGS</h2>
+        </div>
+      </div>
+
+      <div class="scroll-list">
+        <div class="card-box">
+          <p class="section-label" style="margin:0; color:var(--secondary);">AUDIO MIXER</p>
+          <label>
+            <span id="lbl-music-vol" style="font-size:14px;">Music Volume (65%)</span>
+            <input id="slider-music" type="range" min="0" max="100" value="65" />
+          </label>
+          <label>
+            <span id="lbl-sfx-vol" style="font-size:14px;">Sound Effects (85%)</span>
+            <input id="slider-sfx" type="range" min="0" max="100" value="85" />
+          </label>
+        </div>
+
+        <div class="card-box">
+          <p class="section-label" style="margin:0; color:var(--secondary);">3D GRAPHICS QUALITY</p>
+          <div id="quality-chips" class="chip-grid"></div>
+        </div>
+
+        <div class="card-box">
+          <p class="section-label" style="margin:0; color:var(--secondary);">AI OPPONENT DIFFICULTY</p>
+          <div id="difficulty-chips" class="chip-grid"></div>
+        </div>
+
+        <div class="card-box">
+          <p class="section-label" style="margin:0; color:var(--secondary);">CONTROLS</p>
+          <label class="setting-row">
+            <div>
+              <div style="font-weight:600;">Dynamic Floating Joystick</div>
+              <div style="font-size:12px; color:var(--text-secondary);">Joystick centers wherever your left thumb touches</div>
+            </div>
+            <input id="chk-floating-joy" type="checkbox" checked style="width:22px; height:22px; accent-color:var(--primary);" />
+          </label>
+          <label class="setting-row">
+            <div>
+              <div style="font-weight:600;">Tactile Haptics</div>
+              <div style="font-size:12px; color:var(--text-secondary);">Vibration feedback on supported mobile devices</div>
+            </div>
+            <input id="chk-haptics" type="checkbox" checked style="width:22px; height:22px; accent-color:var(--primary);" />
+          </label>
+          <div style="font-size:12px; color:var(--text-secondary); line-height:1.45;">
+            Controls: Drag anywhere on screen or use the Virtual Joystick on touch devices; use Mouse pointer, WASD, or Arrow Keys on laptop/desktop; Hold Spacebar or BOOST button for speed surge.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAUSE MODAL -->
+    <div id="pause-modal" class="modal-backdrop">
+      <div class="modal-card">
+        <h2 class="modal-title">GAME PAUSED</h2>
+        <p id="pause-mode-label" style="margin:0; color:var(--text-secondary); font-size:13px;"></p>
+        <button id="btn-resume" class="btn btn-primary">RESUME</button>
+        <button id="btn-pause-restart" class="btn btn-outline">RESTART</button>
+        <button id="btn-pause-menu" class="btn btn-danger-outline">MAIN MENU</button>
+      </div>
+    </div>
+
+    <!-- GAME OVER / VICTORY MODAL -->
+    <div id="gameover-modal" class="modal-backdrop">
+      <div id="gameover-card" class="modal-card">
+        <h2 id="go-title" class="modal-title">MATCH OVER</h2>
+        <p id="go-reason" style="margin:0; color:var(--text-secondary); font-size:13px;"></p>
+        <div class="stat-grid-3">
+          <div class="stat-cell"><div id="go-score" class="v">0</div><div class="k">SCORE</div></div>
+          <div class="stat-cell"><div id="go-rank" class="v">#1</div><div class="k">RANK</div></div>
+          <div class="stat-cell"><div id="go-len" class="v">10</div><div class="k">MAX LEN</div></div>
+          <div class="stat-cell"><div id="go-time" class="v">0s</div><div class="k">TIME</div></div>
+          <div class="stat-cell"><div id="go-kills" class="v">0</div><div class="k">KILLS</div></div>
+          <div class="stat-cell"><div id="go-coins" class="v">+0</div><div class="k">COINS</div></div>
+        </div>
+        <button id="btn-play-again" class="btn btn-primary">PLAY AGAIN</button>
+        <button id="btn-go-menu" class="btn btn-outline">MAIN MENU</button>
+      </div>
+    </div>
+
+    <div id="toast" class="toast"></div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

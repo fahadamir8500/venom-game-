@@ -4,8 +4,15 @@ import com.example.model.AiDifficulty
 import com.example.model.FoodType
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.sin
+
+class AiDecision(
+    var steerAngle: Float = 0f,
+    var boost: Boolean = false,
+) {
+    operator fun component1(): Float = steerAngle
+    operator fun component2(): Boolean = boost
+}
 
 object AiController {
     private val feelerAngles = floatArrayOf(0f, -0.40f, 0.40f, -0.88f, 0.88f, -1.45f, 1.45f, -2.20f, 2.20f)
@@ -17,10 +24,12 @@ object AiController {
         arenaRadius: Float,
         difficulty: AiDifficulty,
         waveAggressionBoost: Float = 0f,
-    ): Pair<Float, Boolean> {
+        outDecision: AiDecision = AiDecision(),
+    ): AiDecision {
         val lookahead = difficulty.lookaheadDist + bot.bodyRadius * 2.5f
         val effectiveAggression = (difficulty.aggression + waveAggressionBoost).coerceIn(0f, 1.2f)
-        val currentDistFromCenter = hypot(bot.headX, bot.headZ)
+        val currentDistFromCenter = Math3D.dist(bot.headX, bot.headZ)
+        val broadRadiusPad = lookahead + bot.bodyRadius + 3.2f
 
         // 1. Evaluate obstacle clearance along feelers
         var bestClearAngle = bot.angle
@@ -39,7 +48,7 @@ object AiController {
                 val d = (lookahead * s) / steps
                 val px = bot.headX + dx * d
                 val pz = bot.headZ + dz * d
-                val r = hypot(px, pz)
+                val r = Math3D.dist(px, pz)
                 if (r > arenaRadius - 2.4f) {
                     clearance = minOf(clearance, d * 0.7f)
                     if (abs(offset) < 0.5f) dangerAhead = true
@@ -47,18 +56,25 @@ object AiController {
                 }
             }
 
-            // Check other snakes' segments
-            for (other in allSnakes) {
+            // Check other snakes' segments with broad-phase bounding-circle culling
+            for (sIdx in allSnakes.indices) {
+                val other = allSnakes[sIdx]
                 if (!other.alive || other.id == bot.id) continue
+                val bdx = other.boundsCenterX - bot.headX
+                val bdz = other.boundsCenterZ - bot.headZ
+                val broadLimit = other.boundsRadius + broadRadiusPad
+                if (bdx * bdx + bdz * bdz > broadLimit * broadLimit) continue
+
                 val segs = other.segments
                 val step = if (segs.size > 40) 2 else 1
                 var idx = 0
+                val segRangeSq = (lookahead + 3f) * (lookahead + 3f)
                 while (idx < segs.size) {
                     val seg = segs[idx]
                     val sx = seg.x - bot.headX
                     val sz = seg.z - bot.headZ
                     val distSq = sx * sx + sz * sz
-                    if (distSq < (lookahead + 3f) * (lookahead + 3f)) {
+                    if (distSq < segRangeSq) {
                         val proj = sx * dx + sz * dz
                         if (proj > 0f && proj < lookahead) {
                             val perpSq = distSq - proj * proj
@@ -79,7 +95,7 @@ object AiController {
             val probeDist = minOf(clearance, 5.5f)
             val projX = bot.headX + dx * probeDist
             val projZ = bot.headZ + dz * probeDist
-            val distFromCenter = hypot(projX, projZ)
+            val distFromCenter = Math3D.dist(projX, projZ)
             val centerBonus = (1f - (distFromCenter / arenaRadius)) * 6.5f
             val outwardDot = if (currentDistFromCenter > 0.1f) {
                 (bot.headX * dx + bot.headZ * dz) / currentDistFromCenter
@@ -100,16 +116,19 @@ object AiController {
         if (dangerAhead) {
             val shouldBoost = bot.canBoost() && (difficulty != AiDifficulty.BEGINNER) &&
                 (kotlin.random.Random.nextFloat() < difficulty.boostChance + 0.25f)
-            return bestClearAngle to shouldBoost
+            outDecision.steerAngle = bestClearAngle
+            outDecision.boost = shouldBoost
+            return outDecision
         }
 
         // 2. Tactical interception / trapping on higher difficulties
         if (effectiveAggression > 0.55f && bot.mass > 7f) {
             var targetPrey: SnakeEntity? = null
             var minPreyDist = 17f
-            for (other in allSnakes) {
+            for (sIdx in allSnakes.indices) {
+                val other = allSnakes[sIdx]
                 if (!other.alive || other.id == bot.id) continue
-                val d = hypot(other.headX - bot.headX, other.headZ - bot.headZ)
+                val d = Math3D.dist(other.headX - bot.headX, other.headZ - bot.headZ)
                 if (d in 4.5f..minPreyDist) {
                     minPreyDist = d
                     targetPrey = other
@@ -118,11 +137,13 @@ object AiController {
             if (targetPrey != null) {
                 val interceptX = targetPrey.headX + cos(targetPrey.angle) * 5.2f
                 val interceptZ = targetPrey.headZ + sin(targetPrey.angle) * 5.2f
-                val interceptDist = hypot(interceptX, interceptZ)
+                val interceptDist = Math3D.dist(interceptX, interceptZ)
                 if (interceptDist < arenaRadius - 5f) {
                     val cutAngle = Math3D.directionToAngle(interceptX - bot.headX, interceptZ - bot.headZ)
                     val boostCut = bot.canBoost() && kotlin.random.Random.nextFloat() < difficulty.boostChance
-                    return cutAngle to boostCut
+                    outDecision.steerAngle = cutAngle
+                    outDecision.boost = boostCut
+                    return outDecision
                 }
             }
         }
@@ -131,13 +152,16 @@ object AiController {
         var bestFoodAngle = bestClearAngle
         var bestFoodScore = -Float.MAX_VALUE
         var chaseBoost = false
+        val maxFoodDistSq = 28f * 28f
 
-        for (food in foods) {
+        for (fIdx in foods.indices) {
+            val food = foods[fIdx]
             if (food.eatenBySnakeId >= 0) continue
             val dx = food.x - bot.headX
             val dz = food.z - bot.headZ
-            val dist = hypot(dx, dz)
-            if (dist > 28f) continue
+            val distSq = dx * dx + dz * dz
+            if (distSq > maxFoodDistSq) continue
+            val dist = kotlin.math.sqrt(distSq)
             val valueWeight = when (food.type) {
                 FoodType.GOLDEN_FRUIT -> 5.5f
                 FoodType.SNAKE_DROP -> 3.6f
@@ -159,7 +183,9 @@ object AiController {
         // Blend steering smoothly toward safe angle if food leads near boundary
         val probeX = bot.headX + cos(bestFoodAngle) * 5f
         val probeZ = bot.headZ + sin(bestFoodAngle) * 5f
-        val finalAngle = if (hypot(probeX, probeZ) > arenaRadius - 3.5f) bestClearAngle else bestFoodAngle
-        return finalAngle to chaseBoost
+        val finalAngle = if (Math3D.dist(probeX, probeZ) > arenaRadius - 3.5f) bestClearAngle else bestFoodAngle
+        outDecision.steerAngle = finalAngle
+        outDecision.boost = chaseBoost
+        return outDecision
     }
 }

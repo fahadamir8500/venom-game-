@@ -112,6 +112,15 @@ class LocalPlayerRepository(
         return updated.toUserProfile()
     }
 
+    // Add bonus coins (such as Daily Reward) to the local player profile
+    suspend fun addCoins(amount: Long): UserProfile {
+        val current = dao.getProfileOnce() ?: LocalProfileEntity()
+        val safeAmount = amount.coerceAtLeast(0L)
+        val updated = current.copy(totalCoins = current.totalCoins + safeAmount)
+        dao.upsertProfile(updated)
+        return updated.toUserProfile()
+    }
+
     suspend fun unlockAndEquipSkin(skinId: String): Result<Unit> = runCatching {
         val skin = CosmeticCatalog.skinById(skinId)
         val current = dao.getProfileOnce() ?: LocalProfileEntity()

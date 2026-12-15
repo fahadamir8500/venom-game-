@@ -249,6 +249,29 @@ class PlayerRepository(
         }
     }
 
+    // Add bonus coins (such as Daily Reward) to the cloud profile when signed in
+    suspend fun addCoins(currentProfile: UserProfile, coinsToAdd: Long): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            docPath = userRef.path
+            val safeCoins = coinsToAdd.coerceAtLeast(0L)
+            userRef.update(
+                mapOf(
+                    "totalCoins" to (currentProfile.totalCoins + safeCoins),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun unlockAndEquipSkin(profile: UserProfile, skinId: String): Result<Unit> {
         val skin = CosmeticCatalog.skinById(skinId)
         val alreadyUnlocked = skin.id in profile.unlockedSkins

@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +55,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,9 +64,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.BluetoothLobbyState
 import com.example.data.BtDeviceItem
 import com.example.model.ArenaTheme
@@ -74,6 +80,8 @@ import com.example.model.UiState
 @Composable
 fun MultiplayerScreen(
     onlineUserId: String?,
+    pendingInviteCode: String? = null,
+    onConsumeInviteCode: () -> Unit = {},
     btLobby: BluetoothLobbyState,
     btPairedDevices: List<BtDeviceItem>,
     btDiscoveredDevices: List<BtDeviceItem>,
@@ -105,6 +113,7 @@ fun MultiplayerScreen(
     onStartMatch: () -> Unit,
     onLeaveRoom: () -> Unit,
     onBack: () -> Unit,
+    onStatusMessage: (String) -> Unit = {},
 ) {
     BackHandler {
         when {
@@ -120,12 +129,25 @@ fun MultiplayerScreen(
     var btEnabledState by remember(btEnabled) { mutableStateOf(btEnabled) }
     var pendingBtAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+    LaunchedEffect(pendingInviteCode) {
+        if (!pendingInviteCode.isNullOrBlank()) {
+            selectedTab = 1
+            joinCodeInput = pendingInviteCode
+            onConsumeInviteCode()
+        }
+    }
+
     val btEnableLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
-    ) {
-        btEnabledState = true
+    ) { result ->
+        val enabledNow = result.resultCode == Activity.RESULT_OK
+        btEnabledState = enabledNow
         onRefreshBtDevices()
-        pendingBtAction?.invoke()
+        if (enabledNow) {
+            pendingBtAction?.invoke()
+        } else {
+            onStatusMessage("Bluetooth must be turned on to host or join nearby arenas")
+        }
         pendingBtAction = null
     }
 
@@ -136,24 +158,51 @@ fun MultiplayerScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val granted = results.values.all { it }
+        val granted = results.isNotEmpty() && results.values.all { it }
         permissionGrantedState = granted
         if (granted) {
             onRefreshBtDevices()
             pendingBtAction?.invoke()
+        } else {
+            onStatusMessage("Bluetooth permissions are required for nearby multiplayer")
         }
         pendingBtAction = null
+    }
+
+    fun launchBluetoothEnable() {
+        runCatching {
+            btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        }.onFailure {
+            pendingBtAction = null
+            onStatusMessage("Bluetooth settings are unavailable on this device")
+        }
+    }
+
+    fun launchBluetoothDiscoverable() {
+        runCatching {
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+            }
+            btDiscoverableLauncher.launch(intent)
+        }.onFailure {
+            onStatusMessage("Bluetooth discoverable mode is unavailable on this device")
+        }
     }
 
     fun runWithBluetoothReady(action: () -> Unit) {
         if (!permissionGrantedState) {
             pendingBtAction = action
-            permissionLauncher.launch(btRequiredPermissions)
+            runCatching {
+                permissionLauncher.launch(btRequiredPermissions)
+            }.onFailure {
+                pendingBtAction = null
+                onStatusMessage("Unable to open Bluetooth permission prompt")
+            }
             return
         }
         if (!btEnabledState) {
             pendingBtAction = action
-            btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            launchBluetoothEnable()
             return
         }
         action()
@@ -221,12 +270,7 @@ fun MultiplayerScreen(
                 btLobby.active -> {
                     BluetoothLobbyContent(
                         btLobby = btLobby,
-                        onMakeDiscoverable = {
-                            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
-                            }
-                            btDiscoverableLauncher.launch(intent)
-                        },
+                        onMakeDiscoverable = { launchBluetoothDiscoverable() },
                         onUpdateArena = onUpdateBtArena,
                         onToggleReady = onToggleBtReady,
                         onStartMatch = onStartBtMatch,
@@ -243,6 +287,7 @@ fun MultiplayerScreen(
                         onChangeRoomArena = onChangeRoomArena,
                         onStartMatch = onStartMatch,
                         onLeaveRoom = onLeaveRoom,
+                        onStatusMessage = onStatusMessage,
                     )
                 }
 
@@ -255,15 +300,14 @@ fun MultiplayerScreen(
                         connecting = btConnecting,
                         pairedDevices = btPairedDevices,
                         discoveredDevices = btDiscoveredDevices,
-                        onRequestPermissions = { permissionLauncher.launch(btRequiredPermissions) },
-                        onEnableBluetooth = { btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) },
-                        onMakeDiscoverable = {
-                            runWithBluetoothReady {
-                                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
-                                }
-                                btDiscoverableLauncher.launch(intent)
+                        onRequestPermissions = {
+                            runCatching { permissionLauncher.launch(btRequiredPermissions) }.onFailure {
+                                onStatusMessage("Unable to open Bluetooth permission prompt")
                             }
+                        },
+                        onEnableBluetooth = { launchBluetoothEnable() },
+                        onMakeDiscoverable = {
+                            runWithBluetoothReady { launchBluetoothDiscoverable() }
                         },
                         onHostArena = { runWithBluetoothReady(onHostBtArena) },
                         onScanDevices = { runWithBluetoothReady(onStartBtScan) },
@@ -526,7 +570,7 @@ private fun BluetoothLobbyContent(
 
                 if (btLobby.isHost) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ArenaTheme.entries) { arena ->
+                        items(ArenaTheme.entries, key = { it.id }) { arena ->
                             val selected = arena == currentArena
                             Surface(
                                 onClick = { onUpdateArena(arena, btLobby.fillWithBots) },
@@ -625,7 +669,7 @@ private fun BluetoothLobbyContent(
                     Text("START BLUETOOTH MATCH", style = MaterialTheme.typography.labelLarge)
                 }
             } else {
-                var guestReady by remember { mutableStateOf(true) }
+                var guestReady by remember(btLobby.hostId, btLobby.active, btLobby.status) { mutableStateOf(true) }
                 Button(
                     onClick = {
                         guestReady = !guestReady
@@ -787,7 +831,7 @@ private fun OnlineLobbyBrowserContent(
                             }
                         }
                     } else {
-                        items(rooms) { room ->
+                        items(rooms, key = { it.roomCode }) { room ->
                             val arena = ArenaTheme.fromId(room.arenaId)
                             Card(
                                 modifier = Modifier.fillMaxWidth().clickable { onJoinRoomCode(room.roomCode) },
@@ -823,7 +867,10 @@ private fun OnlineRoomLobbyContent(
     onChangeRoomArena: (ArenaTheme) -> Unit,
     onStartMatch: () -> Unit,
     onLeaveRoom: () -> Unit,
+    onStatusMessage: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val shareBaseUrl = stringResource(R.string.share_game_url)
     val isHost = activeRoom.hostId == currentUserId
     val localPlayer = roomPlayers.firstOrNull { it.userId == currentUserId }
     val currentArena = ArenaTheme.fromId(activeRoom.arenaId)
@@ -846,13 +893,41 @@ private fun OnlineRoomLobbyContent(
                         Text("ROOM CODE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(activeRoom.roomCode, style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.tertiary)
                     }
-                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
-                        Text(
-                            text = "${roomPlayers.size}/${activeRoom.maxPlayers} PLAYERS",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val inviteText = "Join my Venom 3D Serpent Arena room (${activeRoom.roomCode})!\n" +
+                                    "Open in Venom: venom://join?room=${activeRoom.roomCode}\n" +
+                                    "Room link: $shareBaseUrl/?room=${activeRoom.roomCode}"
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Join my Venom Room ${activeRoom.roomCode}")
+                                    putExtra(Intent.EXTRA_TEXT, inviteText)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share Room Invite"))
+                                }.onFailure {
+                                    onStatusMessage("No compatible sharing app found on this device")
+                                }
+                            },
+                            modifier = Modifier.height(48.dp).testTag("mp_share_room_link_button"),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = "Share room link", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("INVITE", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                            Text(
+                                text = "${roomPlayers.size}/${activeRoom.maxPlayers} PLAYERS",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -860,7 +935,7 @@ private fun OnlineRoomLobbyContent(
                 if (isHost) {
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ArenaTheme.entries) { arena ->
+                        items(ArenaTheme.entries, key = { it.id }) { arena ->
                             val selected = arena == currentArena
                             Surface(
                                 onClick = { onChangeRoomArena(arena) },
@@ -879,7 +954,7 @@ private fun OnlineRoomLobbyContent(
         Text("CONTENDERS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(roomPlayers) { player ->
+            items(roomPlayers, key = { it.userId }) { player ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, if (player.userId == currentUserId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),

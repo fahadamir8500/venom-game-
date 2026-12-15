@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -104,6 +106,9 @@ class GameViewModel(
     private val _multiplayerBusy = MutableStateFlow(false)
     val multiplayerBusy: StateFlow<Boolean> = _multiplayerBusy.asStateFlow()
 
+    private val _pendingInviteRoomCode = MutableStateFlow<String?>(null)
+    val pendingInviteRoomCode: StateFlow<String?> = _pendingInviteRoomCode.asStateFlow()
+
     // Bluetooth multiplayer state
     val btLobbyState: StateFlow<BluetoothLobbyState> = bluetoothManager.lobbyState
     val btPairedDevices: StateFlow<List<BtDeviceItem>> = bluetoothManager.pairedDevices
@@ -111,8 +116,19 @@ class GameViewModel(
     val btIsScanning: StateFlow<Boolean> = bluetoothManager.isScanning
     val btIsConnecting: StateFlow<Boolean> = bluetoothManager.isConnecting
 
-    val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    private val liveMusicVolumeOverride = MutableStateFlow<Float?>(null)
+    private val liveSfxVolumeOverride = MutableStateFlow<Float?>(null)
+
+    val settings: StateFlow<AppSettings> = combine(
+        settingsRepository.settingsFlow,
+        liveMusicVolumeOverride,
+        liveSfxVolumeOverride,
+    ) { stored, musicOverride, sfxOverride ->
+        stored.copy(
+            musicVolume = musicOverride ?: stored.musicVolume,
+            sfxVolume = sfxOverride ?: stored.sfxVolume,
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
     // Offline-first Room profile (always ready immediately without network)
     val profileState: StateFlow<UiState<UserProfile?>> = localPlayerRepository.observeProfile()
@@ -200,10 +216,13 @@ class GameViewModel(
     private var hudPollingJob: Job? = null
     private var mpSyncJob: Job? = null
     private var btSyncJob: Job? = null
+    private var musicPersistJob: Job? = null
+    private var sfxPersistJob: Job? = null
     private var matchResultRecorded = false
     private var lastSyncedMemberCount = 0
     private var launchedMultiplayerMatchCode: String? = null
     private var launchedBluetoothMatch = false
+    private var dailyRewardInFlight = false
 
     init {
         simulation.soundCallbacks = object : GameSoundCallbacks {
@@ -393,9 +412,13 @@ class GameViewModel(
 
     fun navigateToMenu() {
         soundEngine.playButtonTap()
+        soundEngine.setBoostActive(false)
+        soundEngine.setMatchIntensity(false)
         stopGameLoops()
         _isPaused.value = false
         simulation.isPaused = false
+        simulation.boostInputHeld = false
+        simulation.steerAngleInput = null
         if (_selectedMode.value == GameMode.BLUETOOTH_MULTIPLAYER) {
             bluetoothManager.resetToWaitingIfHost()
         }
@@ -406,7 +429,7 @@ class GameViewModel(
     }
 
     fun startSinglePlayerGame() {
-        soundEngine.playButtonTap()
+        soundEngine.playMatchStart()
         val mode = _selectedMode.value
         if (mode.isMultiplayer) {
             openScreen(AppScreen.MULTIPLAYER)
@@ -419,6 +442,7 @@ class GameViewModel(
         val cfg = settings.value
         matchResultRecorded = false
         _isPaused.value = false
+        soundEngine.setMatchIntensity(true)
         renderer.sceneMode = RenderSceneMode.ARENA
         simulation.startMatch(
             mode = mode,
@@ -447,6 +471,8 @@ class GameViewModel(
         _selectedArena.value = theme
         matchResultRecorded = false
         _isPaused.value = false
+        soundEngine.playMatchStart()
+        soundEngine.setMatchIntensity(true)
         renderer.sceneMode = RenderSceneMode.ARENA
         simulation.startMatch(
             mode = mode,
@@ -475,6 +501,8 @@ class GameViewModel(
         _selectedArena.value = theme
         matchResultRecorded = false
         _isPaused.value = false
+        soundEngine.playMatchStart()
+        soundEngine.setMatchIntensity(true)
         renderer.sceneMode = RenderSceneMode.ARENA
         simulation.startMatch(
             mode = GameMode.BLUETOOTH_MULTIPLAYER,
@@ -500,12 +528,15 @@ class GameViewModel(
             while (isActive) {
                 val snap = simulation.buildHudSnapshot()
                 _hudSnapshot.value = snap
+                soundEngine.setBoostActive(snap.isBoosting && !_isPaused.value && snap.matchResult == null)
                 val result = snap.matchResult
                 if (result != null && !matchResultRecorded) {
                     matchResultRecorded = true
+                    soundEngine.setBoostActive(false)
+                    soundEngine.setMatchIntensity(false)
                     onMatchCompleted(result, onlineRoomCode, isBluetooth)
                 }
-                delay(50L)
+                delay(33L)
             }
         }
         if (onlineRoomCode != null) {
@@ -623,10 +654,17 @@ class GameViewModel(
         val next = !_isPaused.value
         _isPaused.value = next
         simulation.isPaused = next
+        if (next) {
+            soundEngine.setBoostActive(false)
+        }
     }
 
     fun restartMatch() {
+        soundEngine.setBoostActive(false)
+        simulation.boostInputHeld = false
+        simulation.steerAngleInput = null
         if (_selectedMode.value == GameMode.BLUETOOTH_MULTIPLAYER) {
+            soundEngine.setMatchIntensity(false)
             stopGameLoops()
             _isPaused.value = false
             simulation.isPaused = false
@@ -648,6 +686,9 @@ class GameViewModel(
     fun setBoostHeld(held: Boolean) {
         if (held && !simulation.boostInputHeld) {
             soundEngine.playBoostPulse()
+        }
+        if (!held) {
+            soundEngine.setBoostActive(false)
         }
         simulation.boostInputHeld = held
     }
@@ -871,10 +912,37 @@ class GameViewModel(
     }
 
     // Settings mutations
-    fun setMusicVolume(v: Float) = viewModelScope.launch { settingsRepository.updateMusicVolume(v) }
-    fun setSfxVolume(v: Float) = viewModelScope.launch { settingsRepository.updateSfxVolume(v) }
+    fun setMusicVolume(v: Float) {
+        val clamped = v.coerceIn(0f, 1f)
+        liveMusicVolumeOverride.value = clamped
+        soundEngine.musicVolume = clamped
+        musicPersistJob?.cancel()
+        musicPersistJob = viewModelScope.launch {
+            delay(180L)
+            settingsRepository.updateMusicVolume(clamped)
+            if (liveMusicVolumeOverride.value == clamped) {
+                liveMusicVolumeOverride.value = null
+            }
+        }
+    }
+
+    fun setSfxVolume(v: Float) {
+        val clamped = v.coerceIn(0f, 1f)
+        liveSfxVolumeOverride.value = clamped
+        soundEngine.sfxVolume = clamped
+        sfxPersistJob?.cancel()
+        sfxPersistJob = viewModelScope.launch {
+            delay(180L)
+            settingsRepository.updateSfxVolume(clamped)
+            if (liveSfxVolumeOverride.value == clamped) {
+                liveSfxVolumeOverride.value = null
+            }
+        }
+    }
+
     fun setGraphicsQuality(q: GraphicsQuality) {
         soundEngine.playButtonTap()
+        renderer.quality = q
         viewModelScope.launch { settingsRepository.updateGraphicsQuality(q) }
     }
     fun setAiDifficulty(d: AiDifficulty) {
@@ -890,6 +958,40 @@ class GameViewModel(
         viewModelScope.launch { settingsRepository.updateHapticsEnabled(h) }
     }
 
+    // Give the player 100 coins if 24 hours have passed since the last claim
+    fun claimDailyReward() {
+        if (dailyRewardInFlight) return
+        dailyRewardInFlight = true
+        viewModelScope.launch {
+            try {
+                val nowMs = System.currentTimeMillis()
+                val lastClaimMs = settingsRepository.getLastDailyRewardAtMs()
+                val elapsedMs = (nowMs - lastClaimMs).coerceAtLeast(0L)
+                if (lastClaimMs > 0L && elapsedMs < DAILY_REWARD_COOLDOWN_MS) {
+                    soundEngine.playButtonTap()
+                    val remainingMs = DAILY_REWARD_COOLDOWN_MS - elapsedMs
+                    val hours = remainingMs / 3_600_000L
+                    val minutes = ((remainingMs % 3_600_000L) / 60_000L)
+                        .coerceAtLeast(if (hours == 0L) 1L else 0L)
+                    _statusMessage.value = "Daily Reward claimed! Next 100 coins in ${hours}h ${minutes}m"
+                    return@launch
+                }
+
+                // Save timestamp first so fast double-taps cannot claim twice
+                settingsRepository.updateLastDailyRewardAtMs(nowMs)
+                val prevProfile = (profileState.value as? UiState.Success)?.data
+                localPlayerRepository.addCoins(DAILY_REWARD_COINS)
+                if (_onlineUserId.value != null && prevProfile != null) {
+                    onlinePlayerRepo?.addCoins(prevProfile, DAILY_REWARD_COINS)
+                }
+                soundEngine.playDailyReward()
+                _statusMessage.value = "Daily Reward claimed! +$DAILY_REWARD_COINS coins added"
+            } finally {
+                dailyRewardInFlight = false
+            }
+        }
+    }
+
     fun showStatusMessage(msg: String) {
         _statusMessage.value = msg
     }
@@ -898,8 +1000,63 @@ class GameViewModel(
         _statusMessage.value = null
     }
 
+    fun clearPendingInviteRoomCode() {
+        _pendingInviteRoomCode.value = null
+    }
+
+    fun handleDeepLink(uri: Uri?) {
+        if (uri == null) return
+        val room = if (uri.isHierarchical) {
+            uri.getQueryParameter("room")
+                ?.trim()
+                ?.uppercase()
+                ?.filter { it.isLetterOrDigit() }
+                ?.take(12)
+        } else {
+            null
+        }
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path?.lowercase().orEmpty()
+
+        when {
+            !room.isNullOrBlank() -> {
+                _pendingInviteRoomCode.value = room
+                openScreen(AppScreen.MULTIPLAYER)
+                if (onlineMultiplayerRepo != null) {
+                    joinRoomByCode(room)
+                } else {
+                    _statusMessage.value = "Room invite $room ready — sign in on Online Cloud tab to join"
+                }
+            }
+            host == "join" || host == "multiplayer" || path.contains("join") || path.contains("multiplayer") -> {
+                openScreen(AppScreen.MULTIPLAYER)
+            }
+            host == "play" || path.contains("play") -> {
+                if (_currentScreen.value != AppScreen.PLAYING) {
+                    startSinglePlayerGame()
+                }
+            }
+            else -> {
+                if (_currentScreen.value != AppScreen.PLAYING) {
+                    navigateToMenu()
+                }
+                _statusMessage.value = "Opened Venom via link"
+            }
+        }
+    }
+
     fun onAppPaused() {
         soundEngine.setPaused(true)
+        simulation.boostInputHeld = false
+        simulation.steerAngleInput = null
+        if (_currentScreen.value == AppScreen.PLAYING &&
+            !_selectedMode.value.isMultiplayer &&
+            !simulation.matchEnded &&
+            !_isPaused.value
+        ) {
+            _isPaused.value = true
+            simulation.isPaused = true
+        }
     }
 
     fun onAppResumed() {
@@ -920,5 +1077,7 @@ class GameViewModel(
 
     companion object {
         private const val TAG = "GameViewModel"
+        const val DAILY_REWARD_COINS = 100L
+        const val DAILY_REWARD_COOLDOWN_MS = 24L * 60L * 60L * 1000L
     }
 }

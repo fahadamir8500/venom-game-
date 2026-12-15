@@ -422,12 +422,12 @@ class MultiplayerRepository(
         val docPath = "rooms/$roomCode"
         return try {
             requireUserId()
-            val payload = mutableMapOf<String, Any?>(
-                "status" to "finished",
-                "winnerUid" to winnerUid?.take(120),
-                "winnerName" to winnerName?.take(32),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ).filterValues { it != null } as Map<String, Any>
+            val payload = buildMap<String, Any> {
+                put("status", "finished")
+                if (winnerUid != null) put("winnerUid", winnerUid.take(120))
+                if (winnerName != null) put("winnerName", winnerName.take(32))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
             db.collection("rooms").document(roomCode).update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {

@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -16,8 +18,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -53,19 +57,35 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlin.math.hypot
 
 class MainActivity : ComponentActivity() {
     internal var activeViewModel: GameViewModel? = null
     private var lastTriggerBoost = false
+    private var incomingDeepLinkUri by mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        incomingDeepLinkUri = intent?.data
         setContent {
             SnakeArenaTheme {
-                SnakeArenaRoot(onBindViewModel = { activeViewModel = it })
+                SnakeArenaRoot(
+                    deepLinkUri = incomingDeepLinkUri,
+                    onDeepLinkConsumed = { incomingDeepLinkUri = null },
+                    onBindViewModel = { activeViewModel = it },
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val data = intent.data
+        if (data != null) {
+            incomingDeepLinkUri = data
         }
     }
 
@@ -95,7 +115,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SnakeArenaRoot(
-    auth: FirebaseAuth = Firebase.auth,
+    auth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull(),
+    deepLinkUri: Uri? = null,
+    onDeepLinkConsumed: () -> Unit = {},
     onBindViewModel: (GameViewModel?) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -118,12 +140,15 @@ fun SnakeArenaRoot(
         }
     )
 
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val authFlow = remember(auth) { auth?.authStateFlow() ?: flowOf(null) }
+    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
     LaunchedEffect(currentUser?.uid) {
         val u = currentUser
         if (u != null) {
-            val databaseId = context.getString(R.string.firestore_database_id)
-            val db = FirebaseFirestore.getInstance(databaseId)
+            val db = runCatching {
+                val databaseId = context.getString(R.string.firestore_database_id)
+                FirebaseFirestore.getInstance(databaseId)
+            }.getOrNull()
             vm.bindOnlineSession(u.uid, u.displayName, db)
         } else {
             vm.bindOnlineSession(null, null, null)
@@ -170,6 +195,14 @@ fun SnakeArenaRoot(
     val btScanning by vm.btIsScanning.collectAsStateWithLifecycle()
     val btConnecting by vm.btIsConnecting.collectAsStateWithLifecycle()
     val onlineUserId by vm.onlineUserId.collectAsStateWithLifecycle()
+    val pendingInviteCode by vm.pendingInviteRoomCode.collectAsStateWithLifecycle()
+
+    LaunchedEffect(deepLinkUri) {
+        if (deepLinkUri != null) {
+            vm.handleDeepLink(deepLinkUri)
+            onDeepLinkConsumed()
+        }
+    }
 
     val profile = (profileState as? UiState.Success)?.data
 
@@ -201,11 +234,14 @@ fun SnakeArenaRoot(
                 profile = profile,
                 selectedMode = selectedMode,
                 selectedArena = selectedArena,
+                lastDailyRewardAtMs = settings.lastDailyRewardAtMs,
                 onSelectMode = vm::selectMode,
                 onSelectArena = vm::selectArena,
                 onPlayClick = vm::startSinglePlayerGame,
+                onClaimDailyReward = vm::claimDailyReward,
                 onOpenScreen = vm::openScreen,
                 onOpenShop = vm::openShop,
+                onStatusMessage = vm::showStatusMessage,
             )
 
             AppScreen.PLAYING -> GameplayScreen(
@@ -235,6 +271,8 @@ fun SnakeArenaRoot(
 
             AppScreen.MULTIPLAYER -> MultiplayerScreen(
                 onlineUserId = onlineUserId,
+                pendingInviteCode = pendingInviteCode,
+                onConsumeInviteCode = vm::clearPendingInviteRoomCode,
                 btLobby = btLobby,
                 btPairedDevices = btPaired,
                 btDiscoveredDevices = btDiscovered,
@@ -266,6 +304,7 @@ fun SnakeArenaRoot(
                 onStartMatch = vm::hostStartMultiplayerMatch,
                 onLeaveRoom = vm::leaveActiveRoom,
                 onBack = vm::navigateToMenu,
+                onStatusMessage = vm::showStatusMessage,
             )
 
             AppScreen.PROFILE_LEADERBOARD -> ProfileLeaderboardScreen(

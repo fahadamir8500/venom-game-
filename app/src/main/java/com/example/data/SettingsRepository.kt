@@ -5,14 +5,19 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AiDifficulty
 import com.example.model.AppSettings
 import com.example.model.GraphicsQuality
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "snake_arena_settings")
 
@@ -24,18 +29,25 @@ class SettingsRepository(private val context: Context) {
         val AI_DIFFICULTY = stringPreferencesKey("ai_difficulty")
         val FLOATING_JOYSTICK = booleanPreferencesKey("floating_joystick")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        // Stores when the player last claimed the 24-hour Daily Reward
+        val LAST_DAILY_REWARD_AT_MS = longPreferencesKey("last_daily_reward_at_ms")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
-        AppSettings(
-            musicVolume = (prefs[Keys.MUSIC_VOLUME] ?: 0.65f).coerceIn(0f, 1f),
-            sfxVolume = (prefs[Keys.SFX_VOLUME] ?: 0.85f).coerceIn(0f, 1f),
-            graphicsQuality = GraphicsQuality.fromId(prefs[Keys.GRAPHICS_QUALITY] ?: GraphicsQuality.HIGH.id),
-            aiDifficulty = AiDifficulty.fromId(prefs[Keys.AI_DIFFICULTY] ?: AiDifficulty.NORMAL.id),
-            floatingJoystick = prefs[Keys.FLOATING_JOYSTICK] ?: true,
-            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
-        )
-    }
+    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { prefs ->
+            AppSettings(
+                musicVolume = (prefs[Keys.MUSIC_VOLUME] ?: 0.65f).coerceIn(0f, 1f),
+                sfxVolume = (prefs[Keys.SFX_VOLUME] ?: 0.85f).coerceIn(0f, 1f),
+                graphicsQuality = GraphicsQuality.fromId(prefs[Keys.GRAPHICS_QUALITY] ?: GraphicsQuality.HIGH.id),
+                aiDifficulty = AiDifficulty.fromId(prefs[Keys.AI_DIFFICULTY] ?: AiDifficulty.NORMAL.id),
+                floatingJoystick = prefs[Keys.FLOATING_JOYSTICK] ?: true,
+                hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+                lastDailyRewardAtMs = (prefs[Keys.LAST_DAILY_REWARD_AT_MS] ?: 0L).coerceAtLeast(0L),
+            )
+        }
 
     suspend fun updateMusicVolume(volume: Float) {
         context.settingsDataStore.edit { it[Keys.MUSIC_VOLUME] = volume.coerceIn(0f, 1f) }
@@ -59,5 +71,15 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateHapticsEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+    }
+
+    // Read the saved Daily Reward claim time directly from DataStore
+    suspend fun getLastDailyRewardAtMs(): Long {
+        return settingsFlow.first().lastDailyRewardAtMs
+    }
+
+    // Save the new Daily Reward claim time after giving coins
+    suspend fun updateLastDailyRewardAtMs(timestampMs: Long) {
+        context.settingsDataStore.edit { it[Keys.LAST_DAILY_REWARD_AT_MS] = timestampMs.coerceAtLeast(0L) }
     }
 }

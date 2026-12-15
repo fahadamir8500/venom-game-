@@ -103,4 +103,6 @@ data class AppSettings(
     val aiDifficulty: AiDifficulty = AiDifficulty.NORMAL,
     val floatingJoystick: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    // Timestamp in milliseconds of the last claimed Daily Reward
+    val lastDailyRewardAtMs: Long = 0L,
 )

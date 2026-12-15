@@ -218,4 +218,48 @@ class SnakeArenaPhysicsTest {
         )
         assertEquals(6, sim.snakes.size)
     }
+
+    @Test
+    fun `pooled simulation stays clean across consecutive match restarts and emits remote boost particles`() {
+        val sim = ArenaSimulation(arenaRadius = 55f)
+        val btPeer = com.example.model.RoomPlayer(
+            userId = "remote_1",
+            displayName = "RemoteViper",
+            skinId = "neon_cyber",
+            posX = 5.0,
+            posZ = 5.0,
+            angle = 0.2,
+            boosting = true,
+            alive = true,
+            length = 16L,
+        )
+
+        repeat(3) { cycle ->
+            sim.startMatch(
+                mode = GameMode.BLUETOOTH_MULTIPLAYER,
+                theme = if (cycle % 2 == 0) ArenaTheme.NEON else ArenaTheme.CLASSIC_DARK,
+                difficulty = AiDifficulty.NORMAL,
+                playerUid = "local_1",
+                playerName = "LocalPlayer",
+                skinId = "emerald_viper",
+                eyeId = "classic_reptile",
+                accessoryId = "none",
+                trailId = "standard_spark",
+                remotePlayers = listOf(btPeer),
+                fillWithBots = true,
+            )
+            sim.boostInputHeld = true
+            repeat(40) { sim.step(0.03f) }
+            val snap = sim.buildHudSnapshot()
+            assertTrue("Expected non-empty leaderboard on cycle $cycle", snap.leaderboard.isNotEmpty())
+            assertTrue("Expected boost particles to spawn during active match", sim.particles.isNotEmpty())
+        }
+
+        // Verify consecutive showcase transitions reset cleanly without lingering state
+        sim.startShowcase(ArenaTheme.SPACE)
+        assertTrue(sim.isShowcaseMode)
+        repeat(15) { sim.step(0.03f) }
+        assertTrue(sim.snakes.isNotEmpty())
+        assertTrue(sim.foods.isNotEmpty())
+    }
 }

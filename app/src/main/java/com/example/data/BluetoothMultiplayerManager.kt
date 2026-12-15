@@ -23,11 +23,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.IOException
@@ -92,12 +97,17 @@ class BluetoothMultiplayerManager(
     private var connectJob: Job? = null
     private var receiverRegistered = false
 
-    private data class PeerConnection(
+    private class PeerConnection(
         val key: String,
         val socket: BluetoothSocket,
         val writer: BufferedWriter,
-        var uid: String? = null,
-    )
+        @Volatile var uid: String? = null,
+    ) {
+        val controlQueue: Channel<String> = Channel(Channel.UNLIMITED)
+        val latestStates: ConcurrentHashMap<String, String> = ConcurrentHashMap()
+        val wakeSignal: Channel<Unit> = Channel(Channel.CONFLATED)
+        var writerJob: Job? = null
+    }
 
     private val hostPeers = ConcurrentHashMap<String, PeerConnection>()
     private var clientPeer: PeerConnection? = null
@@ -211,7 +221,11 @@ class BluetoothMultiplayerManager(
         try {
             if (bt.isDiscovering) bt.cancelDiscovery()
             _discoveredDevices.value = emptyList()
-            _isScanning.value = bt.startDiscovery()
+            val started = bt.startDiscovery()
+            _isScanning.value = started
+            if (!started) {
+                _errorEvents.value = "Could not start Bluetooth scan — ensure Bluetooth is enabled"
+            }
         } catch (e: Exception) {
             _isScanning.value = false
             _errorEvents.value = e.localizedMessage ?: "Failed to start Bluetooth scan"
@@ -319,6 +333,7 @@ class BluetoothMultiplayerManager(
                 val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
                 val peer = PeerConnection(key = address, socket = socket, writer = writer)
                 clientPeer = peer
+                startPeerWriter(peer)
 
                 val devLabel = try {
                     device.name?.takeIf { it.isNotBlank() } ?: "Host Arena"
@@ -342,13 +357,19 @@ class BluetoothMultiplayerManager(
                 )
                 _isConnecting.value = false
 
-                sendLine(
+                enqueueControl(
                     peer,
                     "HELLO|${clean(localUid)}|${clean(profile.displayName)}|${clean(profile.equippedSkin)}|${clean(profile.equippedEye)}|${clean(profile.equippedAccessory)}|${clean(profile.equippedTrail)}"
                 )
 
                 readLoop(socket) { line ->
                     handleClientMessage(line)
+                }
+
+                // If socket closed unexpectedly while this client session was still active, notify UI
+                if (clientPeer === peer && _lobbyState.value.active) {
+                    _errorEvents.value = "Lost connection to Bluetooth host"
+                    leaveSession()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Bluetooth connect failed", e)
@@ -365,10 +386,12 @@ class BluetoothMultiplayerManager(
             val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
             val peer = PeerConnection(key = key, socket = socket, writer = writer)
             hostPeers[key] = peer
+            startPeerWriter(peer)
             readLoop(socket) { line ->
                 handleHostMessage(peer, line)
             }
             hostPeers.remove(key)
+            peer.writerJob?.cancel()
             val removedUid = peer.uid
             if (removedUid != null) {
                 playerMap.remove(removedUid)
@@ -434,10 +457,10 @@ class BluetoothMultiplayerManager(
                 val updated = parseStatePacket(parts) ?: return
                 playerMap[updated.userId] = updated
                 refreshLobbyPlayersSnapshot()
-                // Relay to all other clients
+                // Coalesced non-blocking relay to all other clients
                 hostPeers.values.forEach { other ->
                     if (other.key != peer.key) {
-                        sendLine(other, line)
+                        enqueueState(other, updated.userId, line)
                     }
                 }
             }
@@ -558,7 +581,7 @@ class BluetoothMultiplayerManager(
             refreshLobbyPlayersSnapshot()
         }
         clientPeer?.let { peer ->
-            scope.launch { sendLine(peer, "READY|$ready") }
+            enqueueControl(peer, "READY|$ready")
         }
     }
 
@@ -610,10 +633,12 @@ class BluetoothMultiplayerManager(
             append(clean(p.displayName))
         }
         if (state.isHost) {
-            broadcastFromHost(packet)
+            hostPeers.values.forEach { peer ->
+                enqueueState(peer, localUid, packet)
+            }
         } else {
             clientPeer?.let { peer ->
-                scope.launch { sendLine(peer, packet) }
+                enqueueState(peer, localUid, packet)
             }
         }
     }
@@ -644,13 +669,11 @@ class BluetoothMultiplayerManager(
     fun leaveSession() {
         stopDiscovery()
         val wasHost = _lobbyState.value.isHost
-        if (wasHost) {
-            broadcastFromHost("LEAVE|host")
-        } else {
-            clientPeer?.let { peer ->
-                scope.launch { sendLine(peer, "LEAVE|${clean(localUid)}") }
-            }
-        }
+        val oldHostPeers = hostPeers.values.toList()
+        hostPeers.clear()
+        val oldClient = clientPeer
+        clientPeer = null
+
         connectJob?.cancel()
         connectJob = null
         acceptJob?.cancel()
@@ -660,25 +683,36 @@ class BluetoothMultiplayerManager(
         } catch (_: IOException) {
         }
         serverSocket = null
-        hostPeers.values.forEach { peer ->
-            try {
-                peer.socket.close()
-            } catch (_: IOException) {
+
+        val goodbyeLine = if (wasHost) "LEAVE|host" else "LEAVE|${clean(localUid)}"
+        if (oldHostPeers.isNotEmpty() || oldClient != null) {
+            scope.launch {
+                oldHostPeers.forEach { peer -> sendGoodbyeAndClose(peer, goodbyeLine) }
+                if (oldClient != null) {
+                    sendGoodbyeAndClose(oldClient, goodbyeLine)
+                }
             }
         }
-        hostPeers.clear()
-        try {
-            clientPeer?.socket?.close()
-        } catch (_: IOException) {
-        }
-        clientPeer = null
+
         playerMap.clear()
         _isConnecting.value = false
         _lobbyState.value = BluetoothLobbyState()
     }
 
     fun release() {
-        leaveSession()
+        stopDiscovery()
+        hostPeers.values.forEach { closePeerSync(it) }
+        hostPeers.clear()
+        clientPeer?.let { closePeerSync(it) }
+        clientPeer = null
+        try {
+            serverSocket?.close()
+        } catch (_: IOException) {
+        }
+        serverSocket = null
+        playerMap.clear()
+        _isConnecting.value = false
+        _lobbyState.value = BluetoothLobbyState()
         if (receiverRegistered) {
             try {
                 appContext.unregisterReceiver(discoveryReceiver)
@@ -716,19 +750,86 @@ class BluetoothMultiplayerManager(
 
     private fun broadcastFromHost(line: String) {
         hostPeers.values.forEach { peer ->
-            scope.launch { sendLine(peer, line) }
+            enqueueControl(peer, line)
         }
     }
 
-    private fun sendLine(peer: PeerConnection, line: String) {
+    private fun enqueueControl(peer: PeerConnection, line: String) {
+        if (peer.controlQueue.trySend(line).isSuccess) {
+            peer.wakeSignal.trySend(Unit)
+        }
+    }
+
+    private fun enqueueState(peer: PeerConnection, senderKey: String, line: String) {
+        peer.latestStates[senderKey] = line
+        peer.wakeSignal.trySend(Unit)
+    }
+
+    private fun startPeerWriter(peer: PeerConnection) {
+        peer.writerJob?.cancel()
+        peer.writerJob = scope.launch {
+            try {
+                while (isActive && peer.socket.isConnected) {
+                    var sentAny = false
+                    while (true) {
+                        val ctrl = peer.controlQueue.tryReceive().getOrNull() ?: break
+                        peer.writer.write(ctrl)
+                        peer.writer.newLine()
+                        sentAny = true
+                    }
+                    if (peer.latestStates.isNotEmpty()) {
+                        for (entry in peer.latestStates.entries) {
+                            val senderKey = entry.key
+                            val pkt = entry.value
+                            peer.latestStates.remove(senderKey, pkt)
+                            peer.writer.write(pkt)
+                            peer.writer.newLine()
+                            sentAny = true
+                        }
+                    }
+                    if (sentAny) {
+                        peer.writer.flush()
+                    } else {
+                        peer.wakeSignal.receive()
+                    }
+                }
+            } catch (_: IOException) {
+                try {
+                    peer.socket.close()
+                } catch (_: IOException) {
+                }
+            } catch (_: ClosedReceiveChannelException) {
+                // Clean shutdown
+            } finally {
+                peer.controlQueue.close()
+                peer.wakeSignal.close()
+            }
+        }
+    }
+
+    private suspend fun sendGoodbyeAndClose(peer: PeerConnection, line: String) {
+        withTimeoutOrNull(80L) {
+            peer.writerJob?.cancelAndJoin()
+        }
         try {
-            synchronized(peer.writer) {
+            if (peer.socket.isConnected) {
                 peer.writer.write(line)
                 peer.writer.newLine()
                 peer.writer.flush()
             }
         } catch (_: IOException) {
-            // Read loop cleans up dead socket
+        } finally {
+            closePeerSync(peer)
+        }
+    }
+
+    private fun closePeerSync(peer: PeerConnection) {
+        peer.writerJob?.cancel()
+        peer.controlQueue.close()
+        peer.wakeSignal.close()
+        try {
+            peer.socket.close()
+        } catch (_: IOException) {
         }
     }
 

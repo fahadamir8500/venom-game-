@@ -8,16 +8,14 @@ import com.example.model.GameMode
 import com.example.model.RoomPlayer
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
-data class PathNode(
-    val x: Float,
-    val z: Float,
-    val arcLen: Float,
+class PathNode(
+    var x: Float = 0f,
+    var z: Float = 0f,
+    var arcLen: Float = 0f,
 )
 
 data class SegmentPos(
@@ -52,6 +50,7 @@ class SnakeEntity(
     var wantsBoost: Boolean = false
     var invulnTimer: Float = 2.4f
     var growPulse: Float = 0f
+    var bankAngleDeg: Float = 0f
     var boostDropAccum: Float = 0f
     var boostParticleAccum: Float = 0f
     var aiDecisionTimer: Float = 0f
@@ -76,8 +75,24 @@ class SnakeEntity(
     var boundsRadius: Float = 2f
 
     private val pathHistory = ArrayDeque<PathNode>(600)
+    private val pathNodePool = ArrayDeque<PathNode>(128)
     private var totalArc = 0f
     val segments = ArrayList<SegmentPos>(240)
+
+    private fun obtainPathNode(x: Float, z: Float, arcLen: Float): PathNode {
+        val n = if (pathNodePool.isEmpty()) PathNode() else pathNodePool.removeLast()
+        n.x = x
+        n.z = z
+        n.arcLen = arcLen
+        return n
+    }
+
+    private fun recyclePathHistory() {
+        while (pathHistory.isNotEmpty()) {
+            val n = pathHistory.removeFirst()
+            if (pathNodePool.size < 400) pathNodePool.addLast(n)
+        }
+    }
 
     fun canBoost(): Boolean = alive && mass > 3.6f
 
@@ -95,13 +110,14 @@ class SnakeEntity(
         wantsBoost = false
         invulnTimer = 2.4f
         growPulse = 0f
+        bankAngleDeg = 0f
         boostDropAccum = 0f
         boostParticleAccum = 0f
         remoteTargetX = x
         remoteTargetZ = z
         remoteTargetAngle = initialAngle
 
-        pathHistory.clear()
+        recyclePathHistory()
         totalArc = 0f
         val segs = segmentCount
         val spacing = bodyRadius * 0.88f
@@ -111,7 +127,7 @@ class SnakeEntity(
             val px = x - cos(initialAngle) * d
             val pz = z - sin(initialAngle) * d
             val arc = (segs - i) * spacing
-            pathHistory.addLast(PathNode(px, pz, arc))
+            pathHistory.addLast(obtainPathNode(px, pz, arc))
             totalArc = arc
         }
         rebuildSegments(0f)
@@ -120,16 +136,17 @@ class SnakeEntity(
     fun recordHeadPosition() {
         val last = pathHistory.lastOrNull()
         if (last == null) {
-            pathHistory.addLast(PathNode(headX, headZ, 0f))
+            pathHistory.addLast(obtainPathNode(headX, headZ, 0f))
             return
         }
-        val dist = hypot(headX - last.x, headZ - last.z)
+        val dist = Math3D.dist(headX - last.x, headZ - last.z)
         if (dist >= 0.14f) {
             totalArc += dist
-            pathHistory.addLast(PathNode(headX, headZ, totalArc))
+            pathHistory.addLast(obtainPathNode(headX, headZ, totalArc))
             val maxNeededArc = segmentCount * bodyRadius * 1.15f + 8f
             while (pathHistory.size > 4 && (totalArc - pathHistory.first().arcLen) > maxNeededArc) {
-                pathHistory.removeFirst()
+                val old = pathHistory.removeFirst()
+                if (pathNodePool.size < 400) pathNodePool.addLast(old)
             }
         }
     }
@@ -139,8 +156,8 @@ class SnakeEntity(
         while (segments.size < count) segments.add(SegmentPos())
         while (segments.size > count) segments.removeAt(segments.size - 1)
 
-        val baseR = bodyRadius * (1f + growPulse * 0.12f)
-        val spacing = baseR * 0.88f
+        val baseR = bodyRadius * (1f + growPulse * 0.10f)
+        val spacing = baseR * 0.76f
 
         var minX = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
@@ -148,8 +165,9 @@ class SnakeEntity(
         var maxZ = -Float.MAX_VALUE
 
         var historyIdx = pathHistory.size - 1
+        val minArc = pathHistory.firstOrNull()?.arcLen ?: 0f
         for (i in 0 until count) {
-            val targetArc = (totalArc - i * spacing).coerceAtLeast(pathHistory.firstOrNull()?.arcLen ?: 0f)
+            val targetArc = (totalArc - i * spacing).coerceAtLeast(minArc)
             while (historyIdx > 0 && pathHistory[historyIdx - 1].arcLen > targetArc) {
                 historyIdx--
             }
@@ -163,28 +181,39 @@ class SnakeEntity(
                 val p0 = if (historyIdx > 0) pathHistory[historyIdx - 1] else p1
                 val span = (p1.arcLen - p0.arcLen).coerceAtLeast(0.0001f)
                 val t = ((targetArc - p0.arcLen) / span).coerceIn(0f, 1f)
+                val dx = p1.x - p0.x
+                val dz = p1.z - p0.z
                 var sx = Math3D.lerp(p0.x, p1.x, t)
                 var sz = Math3D.lerp(p0.z, p1.z, t)
-                val segAngle = Math3D.directionToAngle(p1.x - p0.x, p1.z - p0.z)
-                // Subtle organic slither wave toward tail
-                val tailRatio = i.toFloat() / count.toFloat()
-                val slitherAmp = baseR * 0.09f * tailRatio
-                val wave = sin(timeSec * 4.8f - i * 0.55f) * slitherAmp
-                sx += -sin(segAngle) * wave
-                sz += cos(segAngle) * wave
+                val segAngle = Math3D.directionToAngle(dx, dz)
+                // Subtle organic slither wave toward tail using tangent perpendicular (avoids extra sin/cos)
+                val dLen = Math3D.dist(dx, dz)
+                if (dLen > 0.0001f) {
+                    val tailRatio = i.toFloat() / count.toFloat()
+                    val slitherAmp = baseR * 0.085f * tailRatio
+                    val wave = sin(timeSec * 4.8f - i * 0.55f) * slitherAmp
+                    val invLen = 1f / dLen
+                    sx += -(dz * invLen) * wave
+                    sz += (dx * invLen) * wave
+                }
                 seg.x = sx
                 seg.z = sz
                 seg.angle = segAngle
             }
-            // Smooth tail taper on final 28%
+            // Neck swallow bulge when eating + smooth tail taper on final 30%
             val tFrac = i.toFloat() / max(1, count - 1)
-            val taper = if (tFrac > 0.72f) {
-                val k = (tFrac - 0.72f) / 0.28f
-                1f - k * 0.62f
+            val swallowBulge = if (growPulse > 0.01f && i in 1..6) {
+                1f + growPulse * 0.14f * (1f - i / 7f)
             } else {
                 1f
             }
-            seg.radius = baseR * taper
+            val taper = if (tFrac > 0.70f) {
+                val k = (tFrac - 0.70f) / 0.30f
+                1f - k * 0.66f
+            } else {
+                1f
+            }
+            seg.radius = baseR * taper * swallowBulge
             if (seg.x < minX) minX = seg.x
             if (seg.x > maxX) maxX = seg.x
             if (seg.z < minZ) minZ = seg.z
@@ -192,16 +221,16 @@ class SnakeEntity(
         }
         boundsCenterX = (minX + maxX) * 0.5f
         boundsCenterZ = (minZ + maxZ) * 0.5f
-        boundsRadius = hypot(maxX - boundsCenterX, maxZ - boundsCenterZ) + baseR + 0.5f
+        boundsRadius = Math3D.dist(maxX - boundsCenterX, maxZ - boundsCenterZ) + baseR + 0.5f
     }
 }
 
 class FoodEntity(
-    val id: Int,
+    var id: Int,
     var type: FoodType,
     var x: Float,
     var z: Float,
-    val bobPhase: Float = Random.nextFloat() * Math3D.TWO_PI,
+    var bobPhase: Float = Random.nextFloat() * Math3D.TWO_PI,
     var eatenBySnakeId: Int = -1,
     var eatProgress: Float = 0f,
     var customRgb: FloatArray? = null,
@@ -271,6 +300,7 @@ data class ArenaHudSnapshot(
     val playerPosZ: Float = 0f,
     val playerAngle: Float = 0f,
     val playerAlive: Boolean = true,
+    val killFeedText: String? = null,
 )
 
 interface GameSoundCallbacks {
@@ -289,9 +319,15 @@ class ArenaSimulation(
         "VortexHydra", "PixelTaipan", "CrimsonRacer", "ObsidianWyrm"
     )
 
-    val snakes = ArrayList<SnakeEntity>()
-    val foods = ArrayList<FoodEntity>(220)
+    val snakes = ArrayList<SnakeEntity>(24)
+    val foods = ArrayList<FoodEntity>(260)
     val particles = ArrayList<Particle3D>(320)
+
+    private val foodPool = ArrayDeque<FoodEntity>(260)
+    private val particlePool = ArrayDeque<Particle3D>(320)
+    private val activeRemoteUids = HashSet<String>(16)
+    private val rankedBuffer = ArrayList<SnakeEntity>(24)
+    private val aiDecisionScratch = AiDecision()
 
     var arenaTheme: ArenaTheme = ArenaTheme.CLASSIC_DARK
     var gameMode: GameMode = GameMode.CLASSIC_SURVIVAL
@@ -307,6 +343,8 @@ class ArenaSimulation(
     private var playerId = -1
     private var maxPlayerLength = 10
     private var lastEndResult: MatchResultSummary? = null
+    private var killFeedText: String? = null
+    private var killFeedTimer: Float = 0f
 
     // Input state written from UI thread
     @Volatile var steerAngleInput: Float? = null
@@ -318,6 +356,47 @@ class ArenaSimulation(
         startShowcase(ArenaTheme.CLASSIC_DARK)
     }
 
+    private fun obtainFood(type: FoodType, x: Float, z: Float, customRgb: FloatArray? = null): FoodEntity {
+        val f = if (foodPool.isEmpty()) {
+            FoodEntity(
+                id = nextFoodId++,
+                type = type,
+                x = x,
+                z = z,
+                bobPhase = Random.nextFloat() * Math3D.TWO_PI,
+                eatenBySnakeId = -1,
+                eatProgress = 0f,
+                customRgb = customRgb,
+            )
+        } else {
+            foodPool.removeLast().also {
+                it.id = nextFoodId++
+                it.type = type
+                it.x = x
+                it.z = z
+                it.bobPhase = Random.nextFloat() * Math3D.TWO_PI
+                it.eatenBySnakeId = -1
+                it.eatProgress = 0f
+                it.customRgb = customRgb
+            }
+        }
+        return f
+    }
+
+    private fun recycleAllFoods() {
+        for (i in foods.indices) {
+            if (foodPool.size < 280) foodPool.addLast(foods[i])
+        }
+        foods.clear()
+    }
+
+    private fun recycleAllParticles() {
+        for (i in particles.indices) {
+            if (particlePool.size < 340) particlePool.addLast(particles[i])
+        }
+        particles.clear()
+    }
+
     @Synchronized
     fun startShowcase(theme: ArenaTheme) {
         arenaTheme = theme
@@ -327,9 +406,11 @@ class ArenaSimulation(
         lastEndResult = null
         timeSec = 0f
         matchElapsedSec = 0f
+        killFeedText = null
+        killFeedTimer = 0f
         snakes.clear()
-        foods.clear()
-        particles.clear()
+        recycleAllFoods()
+        recycleAllParticles()
         playerId = -1
 
         repeat(8) { idx ->
@@ -359,13 +440,15 @@ class ArenaSimulation(
         isPaused = false
         matchEnded = false
         lastEndResult = null
+        killFeedText = null
+        killFeedTimer = 0f
         timeSec = 0f
         matchElapsedSec = 0f
         steerAngleInput = null
         boostInputHeld = false
         snakes.clear()
-        foods.clear()
-        particles.clear()
+        recycleAllFoods()
+        recycleAllParticles()
 
         val player = SnakeEntity(
             id = nextEntityId++,
@@ -431,11 +514,19 @@ class ArenaSimulation(
     @Synchronized
     fun syncRemotePlayers(localUid: String, remotePlayers: List<RoomPlayer>) {
         if (!gameMode.isMultiplayer || isShowcaseMode) return
-        val activeUids = HashSet<String>()
-        for (rp in remotePlayers) {
+        activeRemoteUids.clear()
+        for (i in remotePlayers.indices) {
+            val rp = remotePlayers[i]
             if (rp.userId == localUid) continue
-            activeUids.add(rp.userId)
-            var entity = snakes.firstOrNull { it.uid == rp.userId && it.isRemoteMultiplayer }
+            activeRemoteUids.add(rp.userId)
+            var entity: SnakeEntity? = null
+            for (sIdx in snakes.indices) {
+                val cand = snakes[sIdx]
+                if (cand.uid == rp.userId && cand.isRemoteMultiplayer) {
+                    entity = cand
+                    break
+                }
+            }
             if (entity == null) {
                 entity = SnakeEntity(
                     id = nextEntityId++,
@@ -469,7 +560,12 @@ class ArenaSimulation(
                 entity.resetAt(rp.posX.toFloat(), rp.posZ.toFloat(), rp.angle.toFloat(), entity.mass)
             }
         }
-        snakes.removeAll { it.isRemoteMultiplayer && it.uid !in activeUids }
+        for (idx in snakes.size - 1 downTo 0) {
+            val s = snakes[idx]
+            if (s.isRemoteMultiplayer && s.uid !in activeRemoteUids) {
+                snakes.removeAt(idx)
+            }
+        }
     }
 
     private fun spawnAiSnake(index: Int) {
@@ -505,12 +601,17 @@ class ArenaSimulation(
         timeSec += dt
         if (!isShowcaseMode) {
             matchElapsedSec += dt
+            if (killFeedTimer > 0f) {
+                killFeedTimer = (killFeedTimer - dt).coerceAtLeast(0f)
+                if (killFeedTimer == 0f) killFeedText = null
+            }
         }
 
         val waveBoost = if (gameMode == GameMode.ENDLESS) (matchElapsedSec / 90f).coerceAtMost(0.45f) else 0f
 
         // 1. Update steering & movement for all alive snakes
-        for (snake in snakes) {
+        for (sIdx in snakes.indices) {
+            val snake = snakes[sIdx]
             if (!snake.alive) continue
             if (snake.invulnTimer > 0f) snake.invulnTimer = (snake.invulnTimer - dt).coerceAtLeast(0f)
             if (snake.growPulse > 0f) snake.growPulse = (snake.growPulse - dt * 3.5f).coerceAtLeast(0f)
@@ -523,6 +624,13 @@ class ArenaSimulation(
                 snake.angle = Math3D.lerpAngle(snake.angle, snake.remoteTargetAngle, angAlpha)
                 snake.recordHeadPosition()
                 snake.rebuildSegments(timeSec)
+                if (snake.boosting) {
+                    snake.boostParticleAccum += dt
+                    if (snake.boostParticleAccum >= 0.045f) {
+                        snake.boostParticleAccum = 0f
+                        emitBoostParticles(snake)
+                    }
+                }
                 continue
             }
 
@@ -538,31 +646,40 @@ class ArenaSimulation(
                         AiDifficulty.ADVANCED -> 0.09f
                         AiDifficulty.EXPERT -> 0.06f
                     }
-                    val (steer, boost) = AiController.computeSteering(
+                    val decision = AiController.computeSteering(
                         bot = snake,
                         allSnakes = snakes,
                         foods = foods,
                         arenaRadius = arenaRadius,
                         difficulty = aiDifficulty,
                         waveAggressionBoost = waveBoost,
+                        outDecision = aiDecisionScratch,
                     )
-                    snake.targetAngle = steer
-                    snake.wantsBoost = boost
+                    snake.targetAngle = decision.steerAngle
+                    snake.wantsBoost = decision.boost
                 }
             }
 
-            // Smooth turn rate limit (natural curved turning)
-            val turnRate = if (snake.isPlayer) 3.7f else 3.2f * aiDifficulty.turnMultiplier
-            val maxTurn = turnRate * dt
+            // Responsive curved turn rate + dynamic leaning bank angle
             val diff = Math3D.angleDiff(snake.angle, snake.targetAngle)
-            snake.angle = Math3D.normalizeAngle(snake.angle + diff.coerceIn(-maxTurn, maxTurn))
+            val turnRate = if (snake.isPlayer) {
+                4.65f + (kotlin.math.abs(diff) / PI.toFloat()) * 1.25f
+            } else {
+                3.25f * aiDifficulty.turnMultiplier
+            }
+            val maxTurn = turnRate * dt
+            val appliedTurn = diff.coerceIn(-maxTurn, maxTurn)
+            snake.angle = Math3D.normalizeAngle(snake.angle + appliedTurn)
+            val targetBank = (-appliedTurn / dt * 4.5f).coerceIn(-20f, 20f)
+            val bankAlpha = 1f - kotlin.math.exp(-9.0f * dt)
+            snake.bankAngleDeg = Math3D.lerp(snake.bankAngleDeg, targetBank, bankAlpha)
 
-            // Boost handling with smooth, controllable speed curve
+            // Boost handling with crisp, responsive speed ramp
             val actuallyBoosting = snake.wantsBoost && snake.canBoost()
             snake.boosting = actuallyBoosting
             val speedScale = 1f + waveBoost * 0.16f
-            val targetSpeed = (if (actuallyBoosting) 12.2f else 6.6f) * speedScale
-            val speedAlpha = 1f - kotlin.math.exp(-7.0f * dt)
+            val targetSpeed = (if (actuallyBoosting) 12.6f else 6.8f) * speedScale
+            val speedAlpha = 1f - kotlin.math.exp(-10.5f * dt)
             snake.speed = Math3D.lerp(snake.speed, targetSpeed, speedAlpha)
 
             if (actuallyBoosting) {
@@ -573,15 +690,7 @@ class ArenaSimulation(
                     val tail = snake.segments.lastOrNull()
                     if (tail != null && foods.size < 220) {
                         val skin = CosmeticCatalog.skinById(snake.skinId)
-                        foods.add(
-                            FoodEntity(
-                                id = nextFoodId++,
-                                type = FoodType.ENERGY_ORB,
-                                x = tail.x,
-                                z = tail.z,
-                                customRgb = skin.primaryRgb,
-                            )
-                        )
+                        foods.add(obtainFood(FoodType.ENERGY_ORB, tail.x, tail.z, customRgb = skin.primaryRgb))
                     }
                 }
                 snake.boostParticleAccum += dt
@@ -632,30 +741,41 @@ class ArenaSimulation(
     }
 
     private fun updateFoods(dt: Float) {
-        val iter = foods.iterator()
-        while (iter.hasNext()) {
-            val food = iter.next()
+        var i = foods.size - 1
+        while (i >= 0) {
+            val food = foods[i]
             if (food.eatenBySnakeId >= 0) {
                 food.eatProgress += dt * 7.5f
-                val eater = snakes.firstOrNull { it.id == food.eatenBySnakeId }
+                var eater: SnakeEntity? = null
+                for (sIdx in snakes.indices) {
+                    val s = snakes[sIdx]
+                    if (s.id == food.eatenBySnakeId) {
+                        eater = s
+                        break
+                    }
+                }
                 if (eater != null) {
-                    food.x = Math3D.lerp(food.x, eater.headX, (dt * 18f).coerceAtMost(1f))
-                    food.z = Math3D.lerp(food.z, eater.headZ, (dt * 18f).coerceAtMost(1f))
+                    val alpha = (dt * 18f).coerceAtMost(1f)
+                    food.x = Math3D.lerp(food.x, eater.headX, alpha)
+                    food.z = Math3D.lerp(food.z, eater.headZ, alpha)
                 }
                 if (food.eatProgress >= 1f) {
-                    iter.remove()
+                    foods.removeAt(i)
+                    if (foodPool.size < 280) foodPool.addLast(food)
                 }
+                i--
                 continue
             }
 
             // Check proximity & smooth magnet pull to alive local/AI snakes
-            for (snake in snakes) {
+            val pullAlpha = (dt * 7.5f).coerceAtMost(0.45f)
+            for (sIdx in snakes.indices) {
+                val snake = snakes[sIdx]
                 if (!snake.alive || snake.isRemoteMultiplayer) continue
                 val dx = food.x - snake.headX
                 val dz = food.z - snake.headZ
                 val distSq = dx * dx + dz * dz
                 val pickupR = snake.bodyRadius + food.type.radius + 0.78f
-                val magnetR = pickupR * 1.85f
                 if (distSq <= pickupR * pickupR) {
                     food.eatenBySnakeId = snake.id
                     snake.mass = (snake.mass + food.type.massGain).coerceAtMost(210f)
@@ -674,28 +794,33 @@ class ArenaSimulation(
                         }
                     }
                     break
-                } else if (distSq <= magnetR * magnetR) {
-                    val pullAlpha = (dt * 7.5f).coerceAtMost(0.45f)
-                    food.x = Math3D.lerp(food.x, snake.headX, pullAlpha)
-                    food.z = Math3D.lerp(food.z, snake.headZ, pullAlpha)
+                } else {
+                    val magnetR = pickupR * 1.85f
+                    if (distSq <= magnetR * magnetR) {
+                        food.x = Math3D.lerp(food.x, snake.headX, pullAlpha)
+                        food.z = Math3D.lerp(food.z, snake.headZ, pullAlpha)
+                    }
                 }
             }
+            i--
         }
     }
 
     private fun checkCollisions() {
-        for (snake in snakes) {
+        for (sIdx in snakes.indices) {
+            val snake = snakes[sIdx]
             if (!snake.alive || snake.isRemoteMultiplayer || snake.invulnTimer > 0f) continue
 
             // Arena boundary check
-            val distFromCenter = hypot(snake.headX, snake.headZ)
+            val distFromCenter = Math3D.dist(snake.headX, snake.headZ)
             if (distFromCenter + snake.bodyRadius >= arenaRadius - 0.35f) {
                 killSnake(snake, null, "Crashed into the arena barrier")
                 continue
             }
 
             // Head-to-body & head-to-head against other snakes (broad-phase bounding circle first)
-            for (other in snakes) {
+            for (oIdx in snakes.indices) {
+                val other = snakes[oIdx]
                 if (other.id == snake.id || !other.alive || other.invulnTimer > 0f) continue
                 val bdx = snake.headX - other.boundsCenterX
                 val bdz = snake.headZ - other.boundsCenterZ
@@ -731,6 +856,10 @@ class ArenaSimulation(
         if (killer != null) {
             killer.kills += 1
             killer.score += 150
+            if (killer.isPlayer && !isShowcaseMode) {
+                killFeedText = "ELIMINATED ${victim.name.uppercase()}! +150"
+                killFeedTimer = 2.8f
+            }
         }
 
         val skin = CosmeticCatalog.skinById(victim.skinId)
@@ -742,8 +871,7 @@ class ArenaSimulation(
             val seg = segs[i]
             val isCoin = i % 6 == 0
             foods.add(
-                FoodEntity(
-                    id = nextFoodId++,
+                obtainFood(
                     type = if (isCoin) FoodType.GOLD_COIN else FoodType.SNAKE_DROP,
                     x = seg.x + (Random.nextFloat() - 0.5f) * 0.6f,
                     z = seg.z + (Random.nextFloat() - 0.5f) * 0.6f,
@@ -876,14 +1004,7 @@ class ArenaSimulation(
             }
             val ang = Random.nextFloat() * Math3D.TWO_PI
             val r = kotlin.math.sqrt(Random.nextFloat()) * (arenaRadius - 3.5f)
-            foods.add(
-                FoodEntity(
-                    id = nextFoodId++,
-                    type = type,
-                    x = cos(ang) * r,
-                    z = sin(ang) * r,
-                )
-            )
+            foods.add(obtainFood(type, cos(ang) * r, sin(ang) * r))
         }
     }
 
@@ -927,16 +1048,30 @@ class ArenaSimulation(
         r: Float, g: Float, b: Float,
     ) {
         if (particles.size >= 300) return
-        particles.add(Particle3D(x, y, z, vx, vy, vz, maxLife, maxLife, size, r, g, b))
+        val p = if (particlePool.isEmpty()) Particle3D() else particlePool.removeLast()
+        p.x = x
+        p.y = y
+        p.z = z
+        p.vx = vx
+        p.vy = vy
+        p.vz = vz
+        p.life = maxLife
+        p.maxLife = maxLife
+        p.size = size
+        p.r = r
+        p.g = g
+        p.b = b
+        particles.add(p)
     }
 
     private fun updateParticles(dt: Float) {
-        val iter = particles.iterator()
-        while (iter.hasNext()) {
-            val p = iter.next()
+        var i = particles.size - 1
+        while (i >= 0) {
+            val p = particles[i]
             p.life -= dt
             if (p.life <= 0f) {
-                iter.remove()
+                particles.removeAt(i)
+                if (particlePool.size < 340) particlePool.addLast(p)
             } else {
                 p.x += p.vx * dt
                 p.y += p.vy * dt
@@ -944,28 +1079,40 @@ class ArenaSimulation(
                 p.vy -= 6.5f * dt
                 if (p.y < 0.08f) p.y = 0.08f
             }
+            i--
         }
     }
 
     @Synchronized
     fun buildHudSnapshot(): ArenaHudSnapshot {
         val player = snakes.firstOrNull { it.id == playerId } ?: snakes.firstOrNull()
-        val ranked = snakes.filter { it.alive || it.id == playerId }.sortedByDescending { it.score }
-        val playerRank = if (player != null) (ranked.indexOfFirst { it.id == player.id } + 1).coerceAtLeast(1) else 1
+        rankedBuffer.clear()
+        for (i in snakes.indices) {
+            val s = snakes[i]
+            if (s.alive || s.id == playerId) rankedBuffer.add(s)
+        }
+        rankedBuffer.sortByDescending { it.score }
+        val playerRank = if (player != null) (rankedBuffer.indexOfFirst { it.id == player.id } + 1).coerceAtLeast(1) else 1
 
-        val topEntries = ranked.take(5).map {
-            LiveRankEntry(
-                uid = it.uid,
-                name = it.name,
-                score = it.score,
-                length = it.displayLength,
-                isPlayer = it.id == playerId,
-                skinId = it.skinId,
+        val topLimit = minOf(5, rankedBuffer.size)
+        val topEntries = ArrayList<LiveRankEntry>(topLimit)
+        for (i in 0 until topLimit) {
+            val it = rankedBuffer[i]
+            topEntries.add(
+                LiveRankEntry(
+                    uid = it.uid,
+                    name = it.name,
+                    score = it.score,
+                    length = it.displayLength,
+                    isPlayer = it.id == playerId,
+                    skinId = it.skinId,
+                )
             )
         }
 
         val dots = ArrayList<MinimapDot>(snakes.size + 12)
-        for (s in snakes) {
+        for (i in snakes.indices) {
+            val s = snakes[i]
             if (!s.alive) continue
             dots.add(
                 MinimapDot(
@@ -977,7 +1124,8 @@ class ArenaSimulation(
                 )
             )
         }
-        for (f in foods) {
+        for (i in foods.indices) {
+            val f = foods[i]
             if (f.type == FoodType.GOLDEN_FRUIT) {
                 dots.add(
                     MinimapDot(
@@ -991,7 +1139,7 @@ class ArenaSimulation(
             }
         }
 
-        val distWall = if (player != null) arenaRadius - hypot(player.headX, player.headZ) else arenaRadius
+        val distWall = if (player != null) arenaRadius - Math3D.dist(player.headX, player.headZ) else arenaRadius
         val dur = gameMode.durationSeconds
         val remaining = dur?.let { (it - matchElapsedSec.toInt()).coerceAtLeast(0) }
 
@@ -1002,7 +1150,7 @@ class ArenaSimulation(
             coinsCollected = player?.coinsCollected ?: 0,
             kills = player?.kills ?: 0,
             playerRank = playerRank,
-            totalSnakes = max(1, ranked.size),
+            totalSnakes = max(1, rankedBuffer.size),
             leaderboard = topEntries,
             minimapDots = dots,
             boostFraction = if (player != null) ((player.mass - 3.6f) / 20f).coerceIn(0f, 1f) else 0f,
@@ -1015,6 +1163,7 @@ class ArenaSimulation(
             playerPosZ = player?.headZ ?: 0f,
             playerAngle = player?.angle ?: 0f,
             playerAlive = player?.alive ?: false,
+            killFeedText = killFeedText,
         )
     }
 
@@ -1030,11 +1179,13 @@ class ArenaSimulation(
             out[1] = target.headZ
             out[2] = target.mass
             if (out.size >= 4) out[3] = if (target.boosting) 1f else 0f
+            if (out.size >= 5) out[4] = target.angle
         } else {
             out[0] = 0f
             out[1] = 0f
             out[2] = 5f
             if (out.size >= 4) out[3] = 0f
+            if (out.size >= 5) out[4] = 0f
         }
     }
 

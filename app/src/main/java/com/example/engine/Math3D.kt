@@ -32,6 +32,10 @@ object Math3D {
     fun clamp(v: Float, minV: Float, maxV: Float): Float =
         if (v < minV) minV else if (v > maxV) maxV else v
 
+    fun distSq(dx: Float, dz: Float): Float = dx * dx + dz * dz
+
+    fun dist(dx: Float, dz: Float): Float = kotlin.math.sqrt(dx * dx + dz * dz)
+
     fun directionToAngle(dx: Float, dz: Float): Float = atan2(dz, dx)
 
     fun setModelMatrix(

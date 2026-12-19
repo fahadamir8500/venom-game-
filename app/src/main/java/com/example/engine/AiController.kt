@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.model.AiDifficulty
+import com.example.model.ArenaObstacle
 import com.example.model.FoodType
 import kotlin.math.abs
 import kotlin.math.cos
@@ -24,6 +25,7 @@ object AiController {
         arenaRadius: Float,
         difficulty: AiDifficulty,
         waveAggressionBoost: Float = 0f,
+        obstacles: List<ArenaObstacle> = emptyList(),
         outDecision: AiDecision = AiDecision(),
     ): AiDecision {
         val lookahead = difficulty.lookaheadDist + bot.bodyRadius * 2.5f
@@ -53,6 +55,26 @@ object AiController {
                     clearance = minOf(clearance, d * 0.7f)
                     if (abs(offset) < 0.5f) dangerAhead = true
                     break
+                }
+            }
+
+            // Check interior stage obstacle clearance
+            for (oIdx in obstacles.indices) {
+                val obs = obstacles[oIdx]
+                val ox = obs.x - bot.headX
+                val oz = obs.z - bot.headZ
+                val proj = ox * dx + oz * dz
+                if (proj > 0f && proj < lookahead + obs.radius) {
+                    val distSq = ox * ox + oz * oz
+                    val perpSq = distSq - proj * proj
+                    val safeR = bot.bodyRadius + obs.radius + 1.35f
+                    if (perpSq < safeR * safeR) {
+                        val clearObs = (proj - obs.radius).coerceAtLeast(0.1f)
+                        clearance = minOf(clearance, clearObs)
+                        if (abs(offset) < 0.55f && clearObs < lookahead * 0.78f) {
+                            dangerAhead = true
+                        }
+                    }
                 }
             }
 
@@ -138,7 +160,10 @@ object AiController {
                 val interceptX = targetPrey.headX + cos(targetPrey.angle) * 5.2f
                 val interceptZ = targetPrey.headZ + sin(targetPrey.angle) * 5.2f
                 val interceptDist = Math3D.dist(interceptX, interceptZ)
-                if (interceptDist < arenaRadius - 5f) {
+                val hitsObstacle = obstacles.any { obs ->
+                    Math3D.dist(interceptX - obs.x, interceptZ - obs.z) < obs.radius + 2.5f
+                }
+                if (interceptDist < arenaRadius - 5f && !hitsObstacle) {
                     val cutAngle = Math3D.directionToAngle(interceptX - bot.headX, interceptZ - bot.headZ)
                     val boostCut = bot.canBoost() && kotlin.random.Random.nextFloat() < difficulty.boostChance
                     outDecision.steerAngle = cutAngle
@@ -152,7 +177,7 @@ object AiController {
         var bestFoodAngle = bestClearAngle
         var bestFoodScore = -Float.MAX_VALUE
         var chaseBoost = false
-        val maxFoodDistSq = 28f * 28f
+        val maxFoodDistSq = 38f * 38f
 
         for (fIdx in foods.indices) {
             val food = foods[fIdx]
@@ -180,10 +205,17 @@ object AiController {
             }
         }
 
-        // Blend steering smoothly toward safe angle if food leads near boundary
+        // Blend steering smoothly toward safe angle if food leads near boundary or pillar
         val probeX = bot.headX + cos(bestFoodAngle) * 5f
         val probeZ = bot.headZ + sin(bestFoodAngle) * 5f
-        val finalAngle = if (Math3D.dist(probeX, probeZ) > arenaRadius - 3.5f) bestClearAngle else bestFoodAngle
+        val probeHitsObstacle = obstacles.any { obs ->
+            Math3D.dist(probeX - obs.x, probeZ - obs.z) < obs.radius + bot.bodyRadius + 1.4f
+        }
+        val finalAngle = if (Math3D.dist(probeX, probeZ) > arenaRadius - 3.5f || probeHitsObstacle) {
+            bestClearAngle
+        } else {
+            bestFoodAngle
+        }
         outDecision.steerAngle = finalAngle
         outDecision.boost = chaseBoost
         return outDecision

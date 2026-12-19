@@ -9,7 +9,9 @@ import com.example.engine.Math3D
 import com.example.model.ArenaTheme
 import com.example.model.CosmeticCatalog
 import com.example.model.FoodType
+import com.example.model.GameMode
 import com.example.model.GraphicsQuality
+import com.example.model.SkillType
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
@@ -20,10 +22,12 @@ import kotlin.math.sin
 enum class RenderSceneMode {
     ARENA,
     SHOP_PREVIEW,
+    SKILL_PREVIEW,
 }
 
 class ArenaGLRenderer(
     val simulation: ArenaSimulation,
+    private val sharedConfig: ArenaGLRenderer? = null,
 ) : GLSurfaceView.Renderer {
 
     @Volatile var sceneMode: RenderSceneMode = RenderSceneMode.ARENA
@@ -32,8 +36,16 @@ class ArenaGLRenderer(
     @Volatile var previewEyeId: String = "classic_reptile"
     @Volatile var previewAccessoryId: String = "none"
     @Volatile var previewTrailId: String = "standard_spark"
+    @Volatile var previewSkillId: String = "magnet"
     @Volatile var previewYawDeg: Float = 28f
     @Volatile var previewPitchDeg: Float = 18f
+    @Volatile var activeForRendering: Boolean = true
+    @Volatile private var released: Boolean = false
+    @Volatile private var snapEpoch: Int = 0
+    private var lastHandledSnapEpoch: Int = -1
+
+    private val configSource: ArenaGLRenderer
+        get() = sharedConfig ?: this
 
     private var meshProgram = 0
     private var floorProgram = 0
@@ -98,6 +110,8 @@ class ArenaGLRenderer(
     // Pre-allocated scratch buffers to keep GL render loop allocation-free
     private val camTargetOut = FloatArray(5)
     private val particleRgb = FloatArray(3)
+    private val bossWorldPos = FloatArray(4)
+    private val bossClipPos = FloatArray(4)
     private var cullCenterX = 0f
     private var cullCenterZ = 0f
     private var cullRadiusSq = 3600f
@@ -116,10 +130,12 @@ class ArenaGLRenderer(
 
     fun requestCameraSnap() {
         snapCameraNextFrame = true
+        snapEpoch += 1
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         try {
+            released = false
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
             GLES20.glEnable(GLES20.GL_CULL_FACE)
             GLES20.glCullFace(GLES20.GL_BACK)
@@ -130,7 +146,7 @@ class ArenaGLRenderer(
 
             cacheUniformLocations()
 
-            val targetQ = quality
+            val targetQ = configSource.quality
             val stacks = targetQ.sphereStacks
             sphereMesh = MeshBuilder.createSphere(stacks = stacks, slices = stacks + 6)
             bodyLinkMesh = MeshBuilder.createBodyLinkMesh(stacks = stacks.coerceAtLeast(10), slices = stacks + 6)
@@ -142,7 +158,7 @@ class ArenaGLRenderer(
             coneMesh = MeshBuilder.createCylinder(segments = 14, topRadius = 0.08f, bottomRadius = 1f)
             torusMesh = MeshBuilder.createTorus(majorSegments = 24, minorSegments = 10, majorR = 1f, minorR = 0.16f)
             bananaMesh = MeshBuilder.createBananaMesh()
-            floorMesh = MeshBuilder.createFloorQuad(simulation.arenaRadius + 38f)
+            floorMesh = MeshBuilder.createFloorQuad(simulation.arenaRadius + 56f)
             shadowMesh = MeshBuilder.createShadowQuad()
 
             boundMesh = null
@@ -192,12 +208,19 @@ class ArenaGLRenderer(
         GLES20.glViewport(0, 0, safeW, safeH)
         val aspect = safeW.toFloat() / safeH.toFloat()
         viewportAspect = aspect
-        Matrix.perspectiveM(projMatrix, 0, 54f, aspect, 0.5f, 280f)
+        Matrix.perspectiveM(projMatrix, 0, 54f, aspect, 0.5f, 360f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        if (!activeForRendering || released) return
         try {
-            val activeQ = quality
+            val cfg = configSource
+            if (cfg.snapEpoch != lastHandledSnapEpoch) {
+                lastHandledSnapEpoch = cfg.snapEpoch
+                snapCameraNextFrame = true
+            }
+
+            val activeQ = cfg.quality
             if (builtQuality != activeQ) {
                 sphereMesh?.release()
                 bodyLinkMesh?.release()
@@ -215,8 +238,9 @@ class ArenaGLRenderer(
             previewTime += dt
 
             boundMesh = null
-            if (sceneMode == RenderSceneMode.SHOP_PREVIEW) {
-                renderShopPreview()
+            val activeMode = cfg.sceneMode
+            if (activeMode == RenderSceneMode.SHOP_PREVIEW || activeMode == RenderSceneMode.SKILL_PREVIEW) {
+                renderShopPreview(cfg = cfg, showSkillShowcase = activeMode == RenderSceneMode.SKILL_PREVIEW)
             } else {
                 simulation.step(dt)
                 renderArena(dt, activeQ)
@@ -230,94 +254,191 @@ class ArenaGLRenderer(
         }
     }
 
+    @Synchronized
+    fun release() {
+        if (released) return
+        released = true
+        activeForRendering = false
+        boundMesh = null
+        sphereMesh?.release(); sphereMesh = null
+        bodyLinkMesh?.release(); bodyLinkMesh = null
+        viperHeadMesh?.release(); viperHeadMesh = null
+        tailTipMesh?.release(); tailTipMesh = null
+        tongueMesh?.release(); tongueMesh = null
+        cylinderMesh?.release(); cylinderMesh = null
+        coneMesh?.release(); coneMesh = null
+        torusMesh?.release(); torusMesh = null
+        bananaMesh?.release(); bananaMesh = null
+        floorMesh?.release(); floorMesh = null
+        shadowMesh?.release(); shadowMesh = null
+        if (meshProgram != 0) { GLES20.glDeleteProgram(meshProgram); meshProgram = 0 }
+        if (floorProgram != 0) { GLES20.glDeleteProgram(floorProgram); floorProgram = 0 }
+        if (shadowProgram != 0) { GLES20.glDeleteProgram(shadowProgram); shadowProgram = 0 }
+    }
+
     private fun renderArena(dt: Float, activeQuality: GraphicsQuality) {
-        val theme = simulation.arenaTheme
-        GLES20.glClearColor(theme.bgClearRgb[0], theme.bgClearRgb[1], theme.bgClearRgb[2], 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-
-        simulation.writeCameraTarget(camTargetOut)
-        val targetX = camTargetOut[0]
-        val targetZ = camTargetOut[1]
-        val targetMass = camTargetOut[2]
-        val isBoosting = camTargetOut[3] > 0.5f
-        val targetAngle = camTargetOut[4]
-
-        val aspectFactor = if (viewportAspect < 1f) (1f / viewportAspect).coerceIn(1f, 1.28f) else 1f
-
-        if (simulation.isShowcaseMode) {
-            val orbitAng = simulation.timeSec * 0.14f
-            val desiredLookX = targetX * 0.5f
-            val desiredLookZ = targetZ * 0.5f
-            val orbitR = 27f * aspectFactor
-            val desiredCamX = lookX + cos(orbitAng) * orbitR
-            val desiredCamZ = lookZ + sin(orbitAng) * orbitR
-            val desiredCamY = 25.5f * aspectFactor
-            if (snapCameraNextFrame) {
-                snapCameraNextFrame = false
-                boostZoomOffset = 0f
-                lookX = desiredLookX
-                lookZ = desiredLookZ
-                camX = lookX + cos(orbitAng) * orbitR
-                camY = desiredCamY
-                camZ = lookZ + sin(orbitAng) * orbitR
-            } else {
-                val lookAlpha = 1f - exp(-3.4f * dt)
-                val camAlpha = 1f - exp(-4.0f * dt)
-                lookX = Math3D.lerp(lookX, desiredLookX, lookAlpha)
-                lookZ = Math3D.lerp(lookZ, desiredLookZ, lookAlpha)
-                camX = Math3D.lerp(camX, desiredCamX, camAlpha)
-                camY = Math3D.lerp(camY, desiredCamY, camAlpha)
-                camZ = Math3D.lerp(camZ, desiredCamZ, camAlpha)
-            }
-            cullRadiusSq = 58f * 58f
-        } else {
-            val boostAlpha = 1f - exp(-5.8f * dt)
-            boostZoomOffset = Math3D.lerp(boostZoomOffset, if (isBoosting) 4.6f else 0f, boostAlpha)
-            val baseZoom = (33f + targetMass * 0.22f).coerceIn(33f, 54f)
-            val zoom = (baseZoom + boostZoomOffset) * aspectFactor
-            val leadDist = if (isBoosting) 2.2f else 1.15f
-            val framedTargetX = targetX + cos(targetAngle) * leadDist
-            val framedTargetZ = targetZ + sin(targetAngle) * leadDist
-            if (snapCameraNextFrame) {
-                snapCameraNextFrame = false
-                boostZoomOffset = 0f
-                val snapZoom = baseZoom * aspectFactor
-                lookX = targetX
-                lookZ = targetZ
-                camX = targetX
-                camY = snapZoom
-                camZ = targetZ + snapZoom * 0.64f
-            } else {
-                val lookAlpha = 1f - exp(-11.0f * dt)
-                val camAlpha = 1f - exp(-9.5f * dt)
-                val zoomAlpha = 1f - exp(-5.2f * dt)
-                lookX = Math3D.lerp(lookX, framedTargetX, lookAlpha)
-                lookZ = Math3D.lerp(lookZ, framedTargetZ, lookAlpha)
-                camX = Math3D.lerp(camX, lookX, camAlpha)
-                camY = Math3D.lerp(camY, zoom, zoomAlpha)
-                camZ = Math3D.lerp(camZ, lookZ + zoom * 0.64f, camAlpha)
-            }
-            val visR = zoom * 1.75f + 16f
-            cullRadiusSq = visR * visR
-        }
-        cullCenterX = lookX
-        cullCenterZ = lookZ
-
-        Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookX, 0.4f, lookZ, 0f, 1f, 0f)
-        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
-
-        drawFloor(theme, simulation.arenaRadius, simulation.timeSec)
-
         synchronized(simulation) {
+            val theme = simulation.arenaTheme
+            GLES20.glClearColor(theme.bgClearRgb[0], theme.bgClearRgb[1], theme.bgClearRgb[2], 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+
+            simulation.writeCameraTarget(camTargetOut)
+            val targetX = camTargetOut[0]
+            val targetZ = camTargetOut[1]
+            val targetMass = camTargetOut[2]
+            val isBoosting = camTargetOut[3] > 0.5f
+            val targetAngle = camTargetOut[4]
+
+            val aspectFactor = if (viewportAspect < 1f) (1f / viewportAspect).coerceIn(1f, 1.28f) else 1f
+            val curTimeSec = simulation.timeSec
+
+            if (simulation.isShowcaseMode) {
+                val orbitAng = curTimeSec * 0.14f
+                val desiredLookX = targetX * 0.5f
+                val desiredLookZ = targetZ * 0.5f
+                val orbitR = 27f * aspectFactor
+                val desiredCamX = lookX + cos(orbitAng) * orbitR
+                val desiredCamZ = lookZ + sin(orbitAng) * orbitR
+                val desiredCamY = 25.5f * aspectFactor
+                if (snapCameraNextFrame) {
+                    snapCameraNextFrame = false
+                    boostZoomOffset = 0f
+                    lookX = desiredLookX
+                    lookZ = desiredLookZ
+                    camX = lookX + cos(orbitAng) * orbitR
+                    camY = desiredCamY
+                    camZ = lookZ + sin(orbitAng) * orbitR
+                } else {
+                    val lookAlpha = 1f - exp(-3.4f * dt)
+                    val camAlpha = 1f - exp(-4.0f * dt)
+                    lookX = Math3D.lerp(lookX, desiredLookX, lookAlpha)
+                    lookZ = Math3D.lerp(lookZ, desiredLookZ, lookAlpha)
+                    camX = Math3D.lerp(camX, desiredCamX, camAlpha)
+                    camY = Math3D.lerp(camY, desiredCamY, camAlpha)
+                    camZ = Math3D.lerp(camZ, desiredCamZ, camAlpha)
+                }
+                cullRadiusSq = 58f * 58f
+            } else {
+                val boostAlpha = 1f - exp(-5.8f * dt)
+                boostZoomOffset = Math3D.lerp(boostZoomOffset, if (isBoosting) 4.6f else 0f, boostAlpha)
+                val baseZoom = (33f + targetMass * 0.22f).coerceIn(33f, 54f)
+                val zoom = (baseZoom + boostZoomOffset) * aspectFactor
+                val leadDist = if (isBoosting) 2.2f else 1.15f
+                val framedTargetX = targetX + cos(targetAngle) * leadDist
+                val framedTargetZ = targetZ + sin(targetAngle) * leadDist
+                if (snapCameraNextFrame) {
+                    snapCameraNextFrame = false
+                    boostZoomOffset = 0f
+                    val snapZoom = baseZoom * aspectFactor
+                    lookX = targetX
+                    lookZ = targetZ
+                    camX = targetX
+                    camY = snapZoom
+                    camZ = targetZ + snapZoom * 0.64f
+                } else {
+                    val lookAlpha = 1f - exp(-11.0f * dt)
+                    val camAlpha = 1f - exp(-9.5f * dt)
+                    val zoomAlpha = 1f - exp(-5.2f * dt)
+                    lookX = Math3D.lerp(lookX, framedTargetX, lookAlpha)
+                    lookZ = Math3D.lerp(lookZ, framedTargetZ, lookAlpha)
+                    camX = Math3D.lerp(camX, lookX, camAlpha)
+                    camY = Math3D.lerp(camY, zoom, zoomAlpha)
+                    camZ = Math3D.lerp(camZ, lookZ + zoom * 0.64f, camAlpha)
+                }
+                val visR = zoom * 1.75f + 16f
+                cullRadiusSq = visR * visR
+            }
+            if (!simulation.isShowcaseMode && simulation.matchEnded && simulation.lastEndResult?.victory == true) {
+                val orbitAng = simulation.victoryDanceTime * 0.65f
+                val celebRadius = 18f * aspectFactor
+                lookX = Math3D.lerp(lookX, targetX, 0.12f)
+                lookZ = Math3D.lerp(lookZ, targetZ, 0.12f)
+                camX = lookX + cos(orbitAng) * celebRadius
+                camY = (16f + sin(simulation.victoryDanceTime * 2.1f) * 1.8f) * aspectFactor
+                camZ = lookZ + sin(orbitAng) * celebRadius
+            }
+            cullCenterX = lookX
+            cullCenterZ = lookZ
+
+            Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookX, 0.4f, lookZ, 0f, 1f, 0f)
+            Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+
+            val activeRingRadius = simulation.effectiveArenaRadius
+            drawFloor(theme, activeRingRadius, curTimeSec)
+
+            updateBossScreenProjection()
             if (activeQuality.shadowsEnabled) {
                 drawShadows(activeQuality)
             }
-            useMeshProgram(theme, simulation.timeSec)
-            drawArenaEnvironmentProps(theme, simulation.arenaRadius, simulation.timeSec)
-            drawFoods(simulation.timeSec)
-            drawSnakes(simulation.timeSec, activeQuality)
+            useMeshProgram(theme, curTimeSec)
+            drawArenaEnvironmentProps(theme, activeRingRadius, curTimeSec)
+            drawArenaObstacles(theme, curTimeSec)
+            drawFoods(curTimeSec)
+            drawSkillPickups(curTimeSec)
+            drawSnakes(curTimeSec, activeQuality)
             drawParticles(activeQuality)
         }
+    }
+
+    private fun updateBossScreenProjection() {
+        var targetHeadX = 0f
+        var targetHeadY = 0f
+        var targetHeadZ = 0f
+        var foundTarget = false
+        var isSlayer = false
+
+        for (i in simulation.snakes.indices) {
+            val s = simulation.snakes[i]
+            if (s.isBoss && s.alive && s.segments.isNotEmpty()) {
+                val head = s.segments[0]
+                val hr = head.radius * 1.18f
+                targetHeadX = head.x
+                targetHeadY = hr * 0.78f + hr * 2.55f
+                targetHeadZ = head.z
+                foundTarget = true
+                break
+            }
+        }
+        if (!foundTarget) {
+            val slayerUid = simulation.bossSlayerUid
+            if (!slayerUid.isNullOrBlank()) {
+                for (i in simulation.snakes.indices) {
+                    val s = simulation.snakes[i]
+                    if (s.uid == slayerUid && s.alive && s.segments.isNotEmpty()) {
+                        val head = s.segments[0]
+                        val hr = head.radius * 1.18f
+                        targetHeadX = head.x
+                        targetHeadY = hr * 0.78f + hr * 2.45f
+                        targetHeadZ = head.z
+                        foundTarget = true
+                        isSlayer = true
+                        break
+                    }
+                }
+            }
+        }
+        if (!foundTarget || simulation.isShowcaseMode) {
+            simulation.bossOnScreen = false
+            simulation.bossBadgeIsSlayer = false
+            return
+        }
+        bossWorldPos[0] = targetHeadX
+        bossWorldPos[1] = targetHeadY
+        bossWorldPos[2] = targetHeadZ
+        bossWorldPos[3] = 1f
+        Matrix.multiplyMV(bossClipPos, 0, vpMatrix, 0, bossWorldPos, 0)
+        val w = bossClipPos[3]
+        if (w <= 0.1f) {
+            simulation.bossOnScreen = false
+            simulation.bossBadgeIsSlayer = false
+            return
+        }
+        val ndcX = bossClipPos[0] / w
+        val ndcY = bossClipPos[1] / w
+        simulation.bossScreenNormX = (ndcX + 1f) * 0.5f
+        simulation.bossScreenNormY = (1f - ndcY) * 0.5f
+        simulation.bossOnScreen = ndcX in -0.95f..0.95f && ndcY in -0.92f..0.92f
+        simulation.bossBadgeIsSlayer = isSlayer
     }
 
     private fun isVisible(x: Float, z: Float, extraRadius: Float = 2f): Boolean {
@@ -327,13 +448,13 @@ class ArenaGLRenderer(
         return dx * dx + dz * dz <= rSq
     }
 
-    private fun renderShopPreview() {
+    private fun renderShopPreview(cfg: ArenaGLRenderer, showSkillShowcase: Boolean = false) {
         val theme = ArenaTheme.CLASSIC_DARK
         GLES20.glClearColor(0.03f, 0.05f, 0.09f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
-        val yawRad = Math.toRadians(previewYawDeg.toDouble()).toFloat()
-        val pitchRad = Math.toRadians(previewPitchDeg.coerceIn(8f, 65f).toDouble()).toFloat()
+        val yawRad = Math.toRadians(cfg.previewYawDeg.toDouble()).toFloat()
+        val pitchRad = Math.toRadians(cfg.previewPitchDeg.coerceIn(8f, 65f).toDouble()).toFloat()
         val dist = 9.5f
         camX = cos(pitchRad) * sin(yawRad) * dist
         camY = sin(pitchRad) * dist + 1.2f
@@ -343,7 +464,12 @@ class ArenaGLRenderer(
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         useMeshProgram(theme, previewTime)
-        val skin = CosmeticCatalog.skinById(previewSkinId)
+        val skin = CosmeticCatalog.skinById(cfg.previewSkinId)
+        val showcaseSkill = if (showSkillShowcase) cfg.previewSkillId else ""
+        val previewFatScale = if (showcaseSkill == "fat") 1.44f else 1f
+        val previewGhost = showcaseSkill == "ghost"
+        val previewAlpha = if (previewGhost) 0.44f else 1f
+
         // Studio spotlight stage floor disc + two-tier trophy pedestal
         drawMeshPart(
             mesh = cylinderMesh,
@@ -405,9 +531,9 @@ class ArenaGLRenderer(
         }
 
         val count = 20
-        val eye = CosmeticCatalog.eyeById(previewEyeId)
-        val acc = CosmeticCatalog.accessoryById(previewAccessoryId)
-        val trail = CosmeticCatalog.trailById(previewTrailId)
+        val eye = CosmeticCatalog.eyeById(cfg.previewEyeId)
+        val acc = CosmeticCatalog.accessoryById(cfg.previewAccessoryId)
+        val trail = CosmeticCatalog.trailById(cfg.previewTrailId)
 
         var headX = 0f
         var headY = 0f
@@ -416,12 +542,12 @@ class ArenaGLRenderer(
         var prevX = 0f
         var prevZ = 0f
 
-        // Precompute S-curve spine points front-to-back so each link aims cleanly along the tangent
+        val animRate = if (showcaseSkill == "speed") 4.2f else 2.3f
         val ptsX = FloatArray(count)
         val ptsZ = FloatArray(count)
         for (i in 0 until count) {
             val t = i.toFloat() / count
-            val phase = previewTime * 2.3f - i * 0.32f
+            val phase = previewTime * animRate - i * 0.32f
             ptsX[i] = sin(phase) * (1.20f + t * 0.85f)
             ptsZ[i] = -1.95f + i * 0.23f - cos(phase * 0.5f) * 0.28f
         }
@@ -430,13 +556,18 @@ class ArenaGLRenderer(
         val headGeo = viperHeadMesh ?: linkMesh
         val tailGeo = tailTipMesh ?: linkMesh
 
+        if (previewGhost) {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        }
         setMeshMaterial(
             primary = skin.primaryRgb,
             secondary = skin.secondaryRgb,
             belly = skin.bellyRgb,
             metallic = skin.metallic,
-            emissive = skin.emissive,
+            emissive = skin.emissive + (if (previewGhost) 0.30f else if (showcaseSkill == "speed") 0.38f else 0f),
             patternType = skin.patternType + 1,
+            alpha = previewAlpha,
         )
 
         for (i in count - 1 downTo 0) {
@@ -444,7 +575,7 @@ class ArenaGLRenderer(
             val x = ptsX[i]
             val z = ptsZ[i]
             val taper = if (t > 0.70f) 1f - ((t - 0.70f) / 0.30f) * 0.64f else 1f
-            val rad = if (i == 0) 0.78f else 0.65f * taper
+            val rad = (if (i == 0) 0.78f else 0.65f * taper) * previewFatScale
             val y = rad * 0.80f + sin(previewTime * 3.0f - i * 0.38f) * 0.04f
 
             val segAng = if (i == 0) {
@@ -480,19 +611,55 @@ class ArenaGLRenderer(
                 )
             }
         }
+        if (previewGhost) {
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+
+        if (skin.isLegendary) {
+            for (i in 1 until count - 1 step 2) {
+                val t = i.toFloat() / (count - 1)
+                val taper = if (t > 0.70f) 1f - ((t - 0.70f) / 0.30f) * 0.64f else 1f
+                val rad = 0.65f * taper * previewFatScale
+                val y = rad * 0.80f + sin(previewTime * 3.0f - i * 0.38f) * 0.04f
+                val segAng = Math3D.directionToAngle(ptsX[i - 1] - ptsX[i], ptsZ[i - 1] - ptsZ[i])
+                drawLegendarySegmentSpike(
+                    skinId = skin.id,
+                    x = ptsX[i],
+                    y = y,
+                    z = ptsZ[i],
+                    angleRad = segAng,
+                    segRadius = rad,
+                    timeSec = previewTime,
+                    segIndex = i,
+                )
+            }
+        }
 
         drawSnakeHeadDetails(
             headX = headX,
             headY = headY,
             headZ = headZ,
             headAngle = headAng,
-            headRadius = 0.78f,
+            headRadius = 0.78f * previewFatScale,
+            skinId = skin.id,
             eye = eye,
             acc = acc,
             timeSec = previewTime,
-            isBoosting = false,
+            isBoosting = showcaseSkill == "speed",
             animOffset = 0.4f,
         )
+
+        if (showcaseSkill.isNotBlank()) {
+            drawActiveSkillEffect(
+                skillId = showcaseSkill,
+                headX = headX,
+                headY = headY,
+                headZ = headZ,
+                headAngle = headAng,
+                headRadius = 0.78f * previewFatScale,
+                timeSec = previewTime,
+            )
+        }
 
         repeat(5) { k ->
             val drift = (previewTime * 1.8f + k * 0.20f) % 1f
@@ -533,153 +700,12 @@ class ArenaGLRenderer(
     }
 
     private fun drawArenaEnvironmentProps(theme: ArenaTheme, radius: Float, timeSec: Float) {
-        // Primary boundary curb ring + elevated glowing plasma barrier halo
-        drawMeshPart(
-            mesh = torusMesh,
-            tx = 0f, ty = 0.55f, tz = 0f,
-            sx = radius, sy = 2.6f, sz = radius,
-            primary = theme.borderGlowRgb,
-            secondary = theme.gridLineRgb,
-            belly = theme.borderGlowRgb,
-            metallic = 0.5f,
-            emissive = 0.65f,
-            patternType = 0,
-        )
-        drawMeshPart(
-            mesh = torusMesh,
-            tx = 0f, ty = 1.68f + sin(timeSec * 2.4f) * 0.12f, tz = 0f,
-            sx = radius + 0.35f, sy = 0.95f, sz = radius + 0.35f,
-            primary = theme.gridLineRgb,
-            secondary = theme.borderGlowRgb,
-            belly = theme.gridLineRgb,
-            metallic = 0.3f,
-            emissive = 0.82f,
-            patternType = 0,
-        )
+        // Strict border cleanup: perimeter border is rendered solely as a crisp thin solid ~5px line in FLOOR_FRAGMENT.
+        // Zero torus rings, poles, pads, or decorative arena rings across all stages.
+    }
 
-        val propCount = 16
-        for (i in 0 until propCount) {
-            val ang = (i.toFloat() / propCount) * Math3D.TWO_PI
-            val px = cos(ang) * (radius + 2.6f)
-            val pz = sin(ang) * (radius + 2.6f)
-            if (!isVisible(px, pz, 6f)) continue
-            val angDeg = -Math.toDegrees(ang.toDouble()).toFloat()
-
-            when (theme) {
-                ArenaTheme.JUNGLE -> {
-                    drawMeshPart(
-                        mesh = cylinderMesh,
-                        tx = px, ty = 1.6f, tz = pz,
-                        sx = 1.15f, sy = 3.2f, sz = 1.15f,
-                        primary = JUNGLE_STONE_A, secondary = JUNGLE_STONE_B, belly = JUNGLE_STONE_C,
-                        metallic = 0.1f, emissive = 0.02f, patternType = 0,
-                    )
-                    drawMeshPart(
-                        mesh = sphereMesh,
-                        tx = px, ty = 3.7f, tz = pz,
-                        sx = 2.2f, sy = 1.6f, sz = 2.2f,
-                        primary = JUNGLE_LEAF_A, secondary = JUNGLE_LEAF_B, belly = JUNGLE_LEAF_C,
-                        metallic = 0.05f, emissive = 0.06f, patternType = 1,
-                    )
-                    drawMeshPart(
-                        mesh = sphereMesh,
-                        tx = px + cos(ang + 0.5f) * 0.8f, ty = 4.6f, tz = pz + sin(ang + 0.5f) * 0.8f,
-                        sx = 1.25f, sy = 1.0f, sz = 1.25f,
-                        primary = JUNGLE_LEAF_B, secondary = JUNGLE_LEAF_A, belly = JUNGLE_LEAF_C,
-                        metallic = 0.05f, emissive = 0.08f, patternType = 1,
-                    )
-                }
-                ArenaTheme.SPACE -> {
-                    val hoverY = 2.5f + sin(timeSec * 1.8f + i) * 0.65f
-                    drawMeshPart(
-                        mesh = coneMesh,
-                        tx = px, ty = hoverY, tz = pz,
-                        rotYDeg = timeSec * 25f + i * 20f,
-                        sx = 1.25f, sy = 3.4f, sz = 1.25f,
-                        primary = SPACE_CRYS_A, secondary = SPACE_CRYS_B, belly = SPACE_CRYS_C,
-                        metallic = 0.7f, emissive = 0.62f, patternType = 4,
-                    )
-                    drawMeshPart(
-                        mesh = torusMesh,
-                        tx = px, ty = hoverY + 0.4f, tz = pz,
-                        rotYDeg = timeSec * -35f + i * 15f, rotXDeg = 28f,
-                        sx = 1.75f, sy = 0.85f, sz = 1.75f,
-                        primary = SPACE_CRYS_B, secondary = SPACE_CRYS_A, belly = SPACE_CRYS_C,
-                        metallic = 0.5f, emissive = 0.80f, patternType = 0,
-                    )
-                }
-                ArenaTheme.GOLDEN -> {
-                    drawMeshPart(
-                        mesh = cylinderMesh,
-                        tx = px, ty = 2.4f, tz = pz,
-                        sx = 1.05f, sy = 4.8f, sz = 1.05f,
-                        primary = GOLD_PIL_A, secondary = GOLD_PIL_B, belly = GOLD_PIL_C,
-                        metallic = 0.92f, emissive = 0.16f, patternType = 0,
-                    )
-                    drawMeshPart(
-                        mesh = torusMesh,
-                        tx = px, ty = 4.85f, tz = pz,
-                        sx = 1.25f, sy = 0.90f, sz = 1.25f,
-                        primary = GOLD_ORB_A, secondary = GOLD_PIL_A, belly = GOLD_ORB_C,
-                        metallic = 0.95f, emissive = 0.35f, patternType = 0,
-                    )
-                    drawMeshPart(
-                        mesh = sphereMesh,
-                        tx = px, ty = 5.45f, tz = pz,
-                        sx = 0.88f, sy = 0.88f, sz = 0.88f,
-                        primary = GOLD_ORB_A, secondary = GOLD_ORB_B, belly = GOLD_ORB_C,
-                        metallic = 0.95f, emissive = 0.48f, patternType = 0,
-                    )
-                }
-                else -> {
-                    drawMeshPart(
-                        mesh = cylinderMesh,
-                        tx = px, ty = 2.1f, tz = pz,
-                        rotYDeg = angDeg,
-                        sx = 0.80f, sy = 4.2f, sz = 0.80f,
-                        primary = PYLON_BASE_A, secondary = theme.borderGlowRgb, belly = PYLON_BASE_B,
-                        metallic = 0.78f, emissive = 0.14f, patternType = 0,
-                    )
-                    drawMeshPart(
-                        mesh = torusMesh,
-                        tx = px, ty = 3.55f, tz = pz,
-                        sx = 1.05f, sy = 0.70f, sz = 1.05f,
-                        primary = theme.gridLineRgb, secondary = theme.borderGlowRgb, belly = theme.gridLineRgb,
-                        metallic = 0.55f, emissive = 0.72f, patternType = 0,
-                    )
-                    drawMeshPart(
-                        mesh = sphereMesh,
-                        tx = px, ty = 4.55f, tz = pz,
-                        sx = 0.66f, sy = 0.66f, sz = 0.66f,
-                        primary = theme.borderGlowRgb, secondary = theme.gridLineRgb, belly = theme.borderGlowRgb,
-                        metallic = 0.4f, emissive = 0.92f, patternType = 0,
-                    )
-                }
-            }
-        }
-
-        // Orbiting outer sky / atmosphere motes for parallax depth while steering
-        val skyCount = if (quality == GraphicsQuality.LOW) 0 else 16
-        for (i in 0 until skyCount) {
-            val driftAng = (i.toFloat() / skyCount) * Math3D.TWO_PI + timeSec * (if (i % 2 == 0) 0.045f else -0.032f)
-            val dist = radius + 6.5f + (i % 3) * 4.5f
-            val sx = cos(driftAng) * dist
-            val sz = sin(driftAng) * dist
-            if (!isVisible(sx, sz, 2f)) continue
-            val sy = 2.4f + (i % 4) * 1.1f + sin(timeSec * 1.7f + i * 1.3f) * 0.55f
-            val orbSize = if (i % 2 == 0) 0.24f else 0.16f
-            drawMeshPart(
-                mesh = sphereMesh,
-                tx = sx, ty = sy, tz = sz,
-                sx = orbSize, sy = orbSize, sz = orbSize,
-                primary = theme.gridLineRgb,
-                secondary = theme.borderGlowRgb,
-                belly = theme.lightRgb,
-                metallic = 0.2f,
-                emissive = 0.95f,
-                patternType = 0,
-            )
-        }
+    private fun drawArenaObstacles(theme: ArenaTheme, timeSec: Float) {
+        // All poles, pads, and rings removed from every arena stage.
     }
 
     private fun drawShadows(activeQuality: GraphicsQuality) {
@@ -717,6 +743,17 @@ class ArenaGLRenderer(
             if (!isVisible(food.x, food.z, 1.5f)) continue
             val s = food.type.radius * 1.15f
             Math3D.setModelMatrix(modelMatrix, food.x + 0.12f, 0.025f, food.z + 0.12f, sx = s, sy = 1f, sz = s)
+            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+            GLES20.glUniformMatrix4fv(sMvpLoc, 1, false, mvpMatrix, 0)
+            GLES20.glUniformMatrix4fv(sModelLoc, 1, false, modelMatrix, 0)
+            sm.drawBound()
+        }
+
+        GLES20.glUniform1f(sAlphaLoc, 0.32f)
+        for (i in simulation.skillPickups.indices) {
+            val pickup = simulation.skillPickups[i]
+            if (!pickup.active || !isVisible(pickup.x, pickup.z, 2.5f)) continue
+            Math3D.setModelMatrix(modelMatrix, pickup.x + 0.14f, 0.03f, pickup.z + 0.14f, sx = 1.45f, sy = 1f, sz = 1.45f)
             Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(sMvpLoc, 1, false, mvpMatrix, 0)
             GLES20.glUniformMatrix4fv(sModelLoc, 1, false, modelMatrix, 0)
@@ -798,6 +835,257 @@ class ArenaGLRenderer(
         }
     }
 
+    private fun drawSkillPickups(timeSec: Float) {
+        val pickups = simulation.skillPickups
+        if (pickups.isEmpty()) return
+        for (i in pickups.indices) {
+            val pickup = pickups[i]
+            if (!pickup.active || !isVisible(pickup.x, pickup.z, 3.2f)) continue
+            val col = pickup.skill.accentRgb
+            val bob = sin(timeSec * 2.8f + pickup.bobPhase) * 0.24f
+            val py = 1.48f + bob
+            val spinDeg = (timeSec * 62f + pickup.bobPhase * 57f) % 360f
+            val spinRad = Math.toRadians(spinDeg.toDouble()).toFloat()
+            val cYaw = cos(spinRad)
+            val sYaw = sin(spinRad)
+            val pulse = 0.90f + 0.12f * sin(timeSec * 4.4f + pickup.bobPhase)
+
+            // Soft glowing ground halo ring + tilted orbital ring
+            drawMeshPart(
+                mesh = torusMesh,
+                tx = pickup.x, ty = 0.08f, tz = pickup.z,
+                sx = 1.50f * pulse, sy = 0.14f, sz = 1.50f * pulse,
+                primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                metallic = 0.35f, emissive = 0.94f,
+            )
+            drawMeshPart(
+                mesh = torusMesh,
+                tx = pickup.x, ty = py, tz = pickup.z,
+                rotYDeg = spinDeg * 1.35f, rotXDeg = 68f,
+                sx = 1.12f, sy = 0.22f, sz = 1.12f,
+                primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                metallic = 0.50f, emissive = 0.92f,
+            )
+
+            when (pickup.skill) {
+                SkillType.MAGNET -> {
+                    // Horseshoe U-Magnet with silver magnetic tips
+                    for (side in EYE_SIDES) {
+                        val lx = side * 0.34f
+                        val wx = pickup.x + lx * cYaw
+                        val wz = pickup.z - lx * sYaw
+                        drawMeshPart(
+                            mesh = cylinderMesh,
+                            tx = wx, ty = py + 0.12f, tz = wz,
+                            rotYDeg = spinDeg,
+                            sx = 0.16f, sy = 0.62f, sz = 0.16f,
+                            primary = col, secondary = GOLD_PIL_A, belly = col,
+                            metallic = 0.92f, emissive = 0.85f,
+                        )
+                        drawMeshPart(
+                            mesh = cylinderMesh,
+                            tx = wx, ty = py + 0.48f, tz = wz,
+                            rotYDeg = spinDeg,
+                            sx = 0.17f, sy = 0.18f, sz = 0.17f,
+                            primary = EYE_CATCHLIGHT_RGB, secondary = col, belly = EYE_CATCHLIGHT_RGB,
+                            metallic = 0.95f, emissive = 0.90f,
+                        )
+                    }
+                    // Bottom curved yoke connecting the two magnetic poles
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x, ty = py - 0.22f, tz = pickup.z,
+                        rotYDeg = spinDeg, rotZDeg = 90f,
+                        sx = 0.16f, sy = 0.72f, sz = 0.16f,
+                        primary = col, secondary = GOLD_PIL_A, belly = col,
+                        metallic = 0.92f, emissive = 0.85f,
+                    )
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = pickup.x, ty = py - 0.22f, tz = pickup.z,
+                        sx = 0.22f, sy = 0.20f, sz = 0.22f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.90f, emissive = 0.92f,
+                    )
+                }
+                SkillType.GHOST -> {
+                    // Translucent floating cyan Ghost icon
+                    GLES20.glEnable(GLES20.GL_BLEND)
+                    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                    setMeshMaterial(
+                        primary = col,
+                        secondary = EYE_CATCHLIGHT_RGB,
+                        belly = col,
+                        metallic = 0.25f,
+                        emissive = 0.96f,
+                        patternType = 0,
+                        alpha = 0.68f,
+                    )
+                    sphereMesh?.let { sm ->
+                        drawMeshTransformOnly(
+                            mesh = sm,
+                            tx = pickup.x, ty = py + 0.18f, tz = pickup.z,
+                            rotYDeg = spinDeg,
+                            sx = 0.44f, sy = 0.48f, sz = 0.44f,
+                        )
+                    }
+                    cylinderMesh?.let { cm ->
+                        drawMeshTransformOnly(
+                            mesh = cm,
+                            tx = pickup.x, ty = py - 0.08f, tz = pickup.z,
+                            rotYDeg = spinDeg,
+                            sx = 0.43f, sy = 0.48f, sz = 0.43f,
+                        )
+                    }
+                    GLES20.glDisable(GLES20.GL_BLEND)
+                    // Expressive ghost eyes on front face
+                    for (side in EYE_SIDES) {
+                        val lx = side * 0.15f
+                        val lz = 0.38f
+                        val ex = pickup.x + lx * cYaw + lz * sYaw
+                        val ez = pickup.z - lx * sYaw + lz * cYaw
+                        drawMeshPart(
+                            mesh = sphereMesh,
+                            tx = ex, ty = py + 0.20f, tz = ez,
+                            sx = 0.08f, sy = 0.10f, sz = 0.08f,
+                            primary = PUPIL_BLACK_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = PUPIL_BLACK_RGB,
+                            metallic = 0.2f, emissive = 0.1f,
+                        )
+                    }
+                }
+                SkillType.SHIELD -> {
+                    // Glowing emerald Shield crest + reinforced rim
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        rotYDeg = spinDeg, rotXDeg = 90f,
+                        sx = 0.56f, sy = 0.16f, sz = 0.64f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.85f, emissive = 0.88f,
+                    )
+                    drawMeshPart(
+                        mesh = torusMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        rotYDeg = spinDeg, rotXDeg = 90f,
+                        sx = 0.60f, sy = 0.24f, sz = 0.66f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = col, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.90f, emissive = 0.95f,
+                    )
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        sx = 0.24f, sy = 0.24f, sz = 0.24f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = col, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.92f, emissive = 0.98f,
+                    )
+                }
+                SkillType.FAT -> {
+                    // 4-way outward expand arrows around molten orange core
+                    val expand = 0.36f + 0.08f * sin(timeSec * 5.2f + pickup.bobPhase)
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        sx = 0.32f, sy = 0.32f, sz = 0.32f,
+                        primary = col, secondary = GOLD_ORB_A, belly = col,
+                        metallic = 0.72f, emissive = 0.92f,
+                    )
+                    for (k in 0..3) {
+                        val ang = spinRad + k * (PI.toFloat() * 0.5f)
+                        val ax = pickup.x + cos(ang) * expand
+                        val az = pickup.z + sin(ang) * expand
+                        drawMeshPart(
+                            mesh = coneMesh,
+                            tx = ax, ty = py, tz = az,
+                            rotYDeg = Math3D.angleRadToYawDeg(ang), rotXDeg = 90f,
+                            sx = 0.16f, sy = 0.36f, sz = 0.16f,
+                            primary = col, secondary = GOLD_ORB_A, belly = EYE_CATCHLIGHT_RGB,
+                            metallic = 0.80f, emissive = 0.95f,
+                        )
+                    }
+                }
+                SkillType.SPEED -> {
+                    // 3D Lightning Bolt silhouette
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x + 0.08f * cYaw, ty = py + 0.26f, tz = pickup.z - 0.08f * sYaw,
+                        rotYDeg = spinDeg, rotZDeg = -28f,
+                        sx = 0.14f, sy = 0.54f, sz = 0.14f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.75f, emissive = 0.98f,
+                    )
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x - 0.02f * cYaw, ty = py + 0.02f, tz = pickup.z + 0.02f * sYaw,
+                        rotYDeg = spinDeg, rotZDeg = 68f,
+                        sx = 0.13f, sy = 0.34f, sz = 0.13f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = col, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.82f, emissive = 1.0f,
+                    )
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = pickup.x - 0.08f * cYaw, ty = py - 0.28f, tz = pickup.z + 0.08f * sYaw,
+                        rotYDeg = spinDeg, rotXDeg = 180f, rotZDeg = 28f,
+                        sx = 0.16f, sy = 0.56f, sz = 0.16f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.78f, emissive = 0.98f,
+                    )
+                }
+                SkillType.HEALING -> {
+                    // Glowing emerald Medical Cross emblem
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        rotYDeg = spinDeg,
+                        sx = 0.20f, sy = 0.96f, sz = 0.20f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.45f, emissive = 0.96f,
+                    )
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        rotYDeg = spinDeg, rotZDeg = 90f,
+                        sx = 0.20f, sy = 0.96f, sz = 0.20f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.45f, emissive = 0.96f,
+                    )
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        sx = 0.28f, sy = 0.28f, sz = 0.28f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = col, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.6f, emissive = 1.0f,
+                    )
+                }
+                SkillType.MYSTERY -> {
+                    // Glowing Golden Question Mark (?) floating mystery pickup
+                    drawMeshPart(
+                        mesh = torusMesh,
+                        tx = pickup.x, ty = py + 0.30f, tz = pickup.z,
+                        rotYDeg = spinDeg, rotXDeg = 90f,
+                        sx = 0.36f, sy = 0.24f, sz = 0.36f,
+                        primary = col, secondary = GOLD_ORB_A, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.88f, emissive = 1.0f,
+                    )
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x, ty = py - 0.04f, tz = pickup.z,
+                        rotYDeg = spinDeg,
+                        sx = 0.14f, sy = 0.42f, sz = 0.14f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.88f, emissive = 1.0f,
+                    )
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = pickup.x, ty = py - 0.42f, tz = pickup.z,
+                        sx = 0.18f, sy = 0.18f, sz = 0.18f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = col, belly = col,
+                        metallic = 0.90f, emissive = 1.0f,
+                    )
+                }
+            }
+        }
+    }
+
     private fun drawSnakes(timeSec: Float, activeQuality: GraphicsQuality) {
         val linkMesh = bodyLinkMesh ?: sphereMesh
         val headGeo = viperHeadMesh ?: linkMesh
@@ -809,18 +1097,38 @@ class ArenaGLRenderer(
             val skin = CosmeticCatalog.skinById(snake.skinId)
             val eye = CosmeticCatalog.eyeById(snake.eyeId)
             val acc = CosmeticCatalog.accessoryById(snake.accessoryId)
-            val boostGlow = if (snake.boosting) 0.38f else 0f
+            val isVictoryChamp = snake.isPlayer && simulation.matchEnded && simulation.lastEndResult?.victory == true
+            val boostGlow = if (snake.boosting) 0.38f else if (isVictoryChamp) 0.42f else 0f
             val invulnBlink = if (snake.invulnTimer > 0f && ((timeSec * 12f).toInt() % 2 == 0)) 0.35f else 0f
+            val drawBossRedOutline = snake.isBoss
+            val drawBtHumanOutline = !drawBossRedOutline && simulation.gameMode == GameMode.BLUETOOTH_MULTIPLAYER && snake.isHumanOpponent
+            val legendaryOutlineRgb = if (!drawBossRedOutline && !drawBtHumanOutline) skin.outlineRgb else null
+            val activeOutlineRgb = when {
+                drawBossRedOutline -> BOSS_OUTLINE_RGB
+                drawBtHumanOutline -> BT_OPPONENT_OUTLINE_RGB
+                legendaryOutlineRgb != null -> legendaryOutlineRgb
+                else -> null
+            }
 
             val segs = snake.segments
+            val hasActiveSkill = snake.activeSkillId.isNotBlank() && (snake.activeSkillTimer > 0f || snake.isRemoteMultiplayer)
+            val isGhost = hasActiveSkill && snake.activeSkillId == "ghost"
+            val isFat = hasActiveSkill && snake.activeSkillId == "fat"
+            val isSpeed = hasActiveSkill && snake.activeSkillId == "speed"
+            val snakeAlpha = if (isGhost) 0.42f else 1f
             if (linkMesh != null && meshProgram != 0 && segs.isNotEmpty()) {
+                if (isGhost) {
+                    GLES20.glEnable(GLES20.GL_BLEND)
+                    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                }
                 setMeshMaterial(
                     primary = skin.primaryRgb,
                     secondary = skin.secondaryRgb,
                     belly = skin.bellyRgb,
                     metallic = skin.metallic,
-                    emissive = skin.emissive + boostGlow + invulnBlink,
+                    emissive = skin.emissive + boostGlow + invulnBlink + (if (isGhost || isSpeed) 0.34f else 0f),
                     patternType = skin.patternType + 1,
+                    alpha = snakeAlpha,
                 )
                 val skipTailAfter = when (activeQuality) {
                     GraphicsQuality.LOW -> if (segs.size > 48) 12 else Int.MAX_VALUE
@@ -837,15 +1145,16 @@ class ArenaGLRenderer(
                         val growScale = if (i <= 2) 1f + snake.growPulse * 0.14f else 1f
                         val lodRadiusBoost = if (!isTail && i > skipTailAfter) 1.14f else 1f
                         val r = seg.radius * (if (isHead) 1.18f else 1f) * growScale * lodRadiusBoost
+                        val celebWave = if (isVictoryChamp) sin(timeSec * 6.5f - i * 0.45f) * r * 0.22f + r * 0.16f else 0f
                         val breathWave = if (isHead) {
-                            if (snake.boosting) 0.06f else 0f
+                            (if (snake.boosting) 0.06f else 0f) + celebWave
                         } else {
-                            sin(timeSec * 5.2f - i * 0.52f) * r * 0.045f
+                            sin(timeSec * 5.2f - i * 0.52f) * r * 0.045f + celebWave
                         }
                         val y = r * 0.78f + breathWave
                         val bankWeight = if (i <= 4) (1f - i * 0.18f) else 0.20f
                         val rollDeg = snake.bankAngleDeg * bankWeight
-                        val pitchDeg = if (isHead && snake.boosting) -5.5f else 0f
+                        val pitchDeg = if (isHead && (snake.boosting || isSpeed)) -5.5f else 0f
                         val segMesh = when {
                             isHead && headGeo != null -> headGeo
                             isTail && tailGeo != null -> tailGeo
@@ -865,24 +1174,366 @@ class ArenaGLRenderer(
                     }
                     i -= if (i > skipTailAfter + 1) 2 else 1
                 }
+                if (isGhost) {
+                    GLES20.glDisable(GLES20.GL_BLEND)
+                }
+
+                // Draw armored dorsal dragon spikes & energy fins for Zamo, Lishu, and Zaman
+                if (skin.isLegendary && activeQuality != GraphicsQuality.LOW) {
+                    val spikeStep = if (segs.size > 44) 3 else 2
+                    var si = 2
+                    while (si < lastIdx) {
+                        val seg = segs[si]
+                        if (isVisible(seg.x, seg.z, seg.radius * 2f)) {
+                            val sy = seg.radius * 0.78f + sin(timeSec * 5.2f - si * 0.52f) * seg.radius * 0.045f
+                            drawLegendarySegmentSpike(
+                                skinId = skin.id,
+                                x = seg.x,
+                                y = sy,
+                                z = seg.z,
+                                angleRad = seg.angle,
+                                segRadius = seg.radius,
+                                timeSec = timeSec,
+                                segIndex = si,
+                            )
+                        }
+                        si += spikeStep
+                    }
+                }
+
+                // Glowing outline pass: vivid red border for Boss & BT human opponent, orange for Fat, or theme outline for Legendary
+                val resolvedOutline = if (isFat && activeOutlineRgb == null) FAT_OUTLINE_RGB else activeOutlineRgb
+                if (resolvedOutline != null && !isGhost) {
+                    val outlineAlpha = when {
+                        drawBossRedOutline -> 0.74f + 0.20f * sin(timeSec * 6.5f)
+                        drawBtHumanOutline -> 0.78f + 0.14f * sin(timeSec * 6.0f)
+                        isFat -> 0.46f + 0.16f * sin(timeSec * 6f)
+                        else -> 0.40f + 0.14f * sin(timeSec * 4.5f)
+                    }
+                    val outlineScale = if (drawBossRedOutline || drawBtHumanOutline) 1.18f else 1.11f
+                    GLES20.glEnable(GLES20.GL_BLEND)
+                    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                    GLES20.glDepthMask(false)
+                    GLES20.glCullFace(GLES20.GL_FRONT)
+                    setMeshMaterial(
+                        primary = resolvedOutline,
+                        secondary = resolvedOutline,
+                        belly = resolvedOutline,
+                        metallic = 0f,
+                        emissive = if (drawBossRedOutline || drawBtHumanOutline) 0.94f else 0.42f,
+                        patternType = -1,
+                        alpha = outlineAlpha,
+                    )
+                    var oi = lastIdx
+                    while (oi >= 0) {
+                        val seg = segs[oi]
+                        if (isVisible(seg.x, seg.z, seg.radius * 2f)) {
+                            val isHead = oi == 0
+                            val isTail = oi == lastIdx && lastIdx >= 2
+                            val growScale = if (oi <= 2) 1f + snake.growPulse * 0.14f else 1f
+                            val lodRadiusBoost = if (!isTail && oi > skipTailAfter) 1.14f else 1f
+                            val r = seg.radius * (if (isHead) 1.18f else 1f) * growScale * lodRadiusBoost
+                            val breathWave = if (isHead) {
+                                if (snake.boosting) 0.06f else 0f
+                            } else {
+                                sin(timeSec * 5.2f - oi * 0.52f) * r * 0.045f
+                            }
+                            val y = r * 0.78f + breathWave
+                            val bankWeight = if (oi <= 4) (1f - oi * 0.18f) else 0.20f
+                            val rollDeg = snake.bankAngleDeg * bankWeight
+                            val pitchDeg = if (isHead && snake.boosting) -5.5f else 0f
+                            val segMesh = when {
+                                isHead && headGeo != null -> headGeo
+                                isTail && tailGeo != null -> tailGeo
+                                else -> linkMesh
+                            }
+                            drawMeshTransformOnly(
+                                mesh = segMesh,
+                                tx = seg.x, ty = y, tz = seg.z,
+                                rotYDeg = Math3D.angleRadToYawDeg(seg.angle),
+                                rotXDeg = pitchDeg,
+                                rotZDeg = rollDeg,
+                                sx = r * outlineScale,
+                                sy = r * (if (isHead) 0.92f else 0.90f) * outlineScale,
+                                sz = r * (if (isHead) 1.14f else if (isTail) 1.12f else 1.28f) * (outlineScale - 0.03f),
+                                segPhase = oi * 0.55f,
+                            )
+                        }
+                        oi -= if (oi > skipTailAfter + 1) 2 else 1
+                    }
+                    GLES20.glCullFace(GLES20.GL_BACK)
+                    GLES20.glDepthMask(true)
+                    GLES20.glDisable(GLES20.GL_BLEND)
+                }
             }
 
             if (segs.isNotEmpty()) {
                 val head = segs[0]
                 if (isVisible(head.x, head.z, 3f)) {
                     val hr = head.radius * 1.18f
+                    val hy = hr * 0.78f + (if (snake.boosting || isSpeed) 0.06f else 0f)
                     drawSnakeHeadDetails(
                         headX = head.x,
-                        headY = hr * 0.78f + (if (snake.boosting) 0.06f else 0f),
+                        headY = hy,
                         headZ = head.z,
                         headAngle = snake.angle,
                         headRadius = hr,
+                        skinId = snake.skinId,
                         eye = eye,
                         acc = acc,
                         timeSec = timeSec,
-                        isBoosting = snake.boosting,
+                        isBoosting = snake.boosting || isSpeed,
                         animOffset = snake.id * 0.9f,
                     )
+                    if (hasActiveSkill) {
+                        drawActiveSkillEffect(
+                            skillId = snake.activeSkillId,
+                            headX = head.x,
+                            headY = hy,
+                            headZ = head.z,
+                            headAngle = snake.angle,
+                            headRadius = hr,
+                            timeSec = timeSec,
+                        )
+                    }
+                    if (snake.isBoss) {
+                        drawFloatingBossCrown(
+                            headX = head.x,
+                            headY = hy,
+                            headZ = head.z,
+                            headRadius = hr,
+                            timeSec = timeSec,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drawActiveSkillEffect(
+        skillId: String,
+        headX: Float,
+        headY: Float,
+        headZ: Float,
+        headAngle: Float,
+        headRadius: Float,
+        timeSec: Float,
+    ) {
+        when (skillId) {
+            "shield" -> {
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glDepthMask(false)
+                setMeshMaterial(
+                    primary = SKILL_SHIELD_RGB,
+                    secondary = EYE_CATCHLIGHT_RGB,
+                    belly = SKILL_SHIELD_RGB,
+                    metallic = 0.25f,
+                    emissive = 0.92f,
+                    patternType = -1,
+                    alpha = 0.26f + 0.06f * sin(timeSec * 6f),
+                )
+                sphereMesh?.let { sm ->
+                    drawMeshTransformOnly(
+                        mesh = sm,
+                        tx = headX, ty = headY, tz = headZ,
+                        rotYDeg = timeSec * 50f,
+                        sx = headRadius * 2.15f, sy = headRadius * 1.95f, sz = headRadius * 2.15f,
+                    )
+                }
+                GLES20.glDepthMask(true)
+                GLES20.glDisable(GLES20.GL_BLEND)
+                drawMeshPart(
+                    mesh = torusMesh,
+                    tx = headX, ty = headY, tz = headZ,
+                    rotYDeg = timeSec * 120f, rotXDeg = 18f,
+                    sx = headRadius * 2.05f, sy = headRadius * 0.65f, sz = headRadius * 2.05f,
+                    primary = SKILL_SHIELD_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = SKILL_SHIELD_RGB,
+                    metallic = 0.65f, emissive = 0.95f,
+                )
+            }
+            "magnet" -> {
+                val pulseR = 1.65f + ((timeSec * 1.5f) % 1f) * 1.45f
+                drawMeshPart(
+                    mesh = torusMesh,
+                    tx = headX, ty = headY * 0.55f, tz = headZ,
+                    rotYDeg = timeSec * 140f,
+                    sx = headRadius * pulseR, sy = headRadius * 0.45f, sz = headRadius * pulseR,
+                    primary = GOLD_ORB_A, secondary = GOLD_ORB_C, belly = GOLD_ORB_A,
+                    metallic = 0.9f, emissive = 0.92f,
+                )
+            }
+            "speed" -> {
+                val yawDeg = Math3D.angleRadToYawDeg(headAngle)
+                val backX = headX - cos(headAngle) * headRadius * 0.95f
+                val backZ = headZ - sin(headAngle) * headRadius * 0.95f
+                drawMeshPart(
+                    mesh = torusMesh,
+                    tx = backX, ty = headY, tz = backZ,
+                    rotYDeg = yawDeg, rotXDeg = 90f,
+                    sx = headRadius * 1.48f, sy = headRadius * 0.55f, sz = headRadius * 1.48f,
+                    primary = SKILL_SPEED_RGB, secondary = ZAMO_CYAN_RGB, belly = EYE_CATCHLIGHT_RGB,
+                    metallic = 0.7f, emissive = 1.0f,
+                )
+            }
+            "healing" -> {
+                val pulseR = 1.35f + 0.35f * sin(timeSec * 6.0f)
+                drawMeshPart(
+                    mesh = torusMesh,
+                    tx = headX, ty = headY * 0.65f, tz = headZ,
+                    rotYDeg = timeSec * 90f,
+                    sx = headRadius * pulseR, sy = headRadius * 0.35f, sz = headRadius * pulseR,
+                    primary = SKILL_HEAL_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = SKILL_HEAL_RGB,
+                    metallic = 0.4f, emissive = 0.96f,
+                )
+            }
+        }
+    }
+
+    private fun drawFloatingBossCrown(
+        headX: Float,
+        headY: Float,
+        headZ: Float,
+        headRadius: Float,
+        timeSec: Float,
+    ) {
+        val hoverBob = sin(timeSec * 3.8f) * headRadius * 0.12f
+        val cy = headY + headRadius * 1.48f + hoverBob
+        val spinRad = timeSec * 0.85f
+        val spinDeg = Math.toDegrees(spinRad.toDouble()).toFloat()
+
+        // Glowing golden base band
+        drawMeshPart(
+            mesh = cylinderMesh,
+            tx = headX, ty = cy, tz = headZ,
+            rotYDeg = spinDeg,
+            sx = headRadius * 0.78f, sy = headRadius * 0.30f, sz = headRadius * 0.78f,
+            primary = GOLD_ORB_A, secondary = GOLD_PIL_A, belly = GOLD_ORB_C,
+            metallic = 0.98f, emissive = 0.65f,
+        )
+        // Outer golden rim ring
+        drawMeshPart(
+            mesh = torusMesh,
+            tx = headX, ty = cy - headRadius * 0.06f, tz = headZ,
+            rotYDeg = spinDeg,
+            sx = headRadius * 0.84f, sy = headRadius * 0.42f, sz = headRadius * 0.84f,
+            primary = GOLD_ORB_A, secondary = BOSS_OUTLINE_RGB, belly = GOLD_ORB_C,
+            metallic = 0.96f, emissive = 0.75f,
+        )
+        // 4 royal spires + crimson boss jewels
+        for (k in 0..3) {
+            val a = spinRad + k * (PI.toFloat() * 0.5f)
+            val px = headX + cos(a) * headRadius * 0.55f
+            val pz = headZ + sin(a) * headRadius * 0.55f
+            drawMeshPart(
+                mesh = coneMesh,
+                tx = px, ty = cy + headRadius * 0.34f, tz = pz,
+                sx = headRadius * 0.16f, sy = headRadius * 0.48f, sz = headRadius * 0.16f,
+                primary = GOLD_ORB_A, secondary = GOLD_PIL_A, belly = GOLD_ORB_C,
+                metallic = 0.98f, emissive = 0.65f,
+            )
+            drawMeshPart(
+                mesh = sphereMesh,
+                tx = px, ty = cy + headRadius * 0.58f, tz = pz,
+                sx = headRadius * 0.11f, sy = headRadius * 0.11f, sz = headRadius * 0.11f,
+                primary = CROWN_JEWEL_RGB, secondary = BOSS_OUTLINE_RGB, belly = CROWN_JEWEL_RGB,
+                metallic = 0.3f, emissive = 1.0f,
+            )
+        }
+    }
+
+    private fun drawLegendarySegmentSpike(
+        skinId: String,
+        x: Float,
+        y: Float,
+        z: Float,
+        angleRad: Float,
+        segRadius: Float,
+        timeSec: Float,
+        segIndex: Int,
+    ) {
+        val yawDeg = Math3D.angleRadToYawDeg(angleRad)
+        val pulse = 0.92f + 0.16f * sin(timeSec * 5.2f - segIndex * 0.55f)
+        when (skinId) {
+            "zamo" -> {
+                // Imperial Astral Dragon (Void Indigo, Celestial Gold & Astral Cyan): swept gilded dorsal blades & crystal fins
+                drawMeshPart(
+                    mesh = coneMesh,
+                    tx = x, ty = y + segRadius * 1.00f, tz = z,
+                    rotYDeg = yawDeg, rotXDeg = -32f,
+                    sx = segRadius * 0.19f, sy = segRadius * 0.78f * pulse, sz = segRadius * 0.28f,
+                    primary = ZAMO_GOLD_RGB, secondary = ZAMO_VOID_RGB, belly = ZAMO_CYAN_RGB,
+                    metallic = 0.92f, emissive = 0.84f,
+                )
+                if (segIndex % 4 == 2) {
+                    val rightX = -sin(angleRad)
+                    val rightZ = cos(angleRad)
+                    for (side in EYE_SIDES) {
+                        drawMeshPart(
+                            mesh = coneMesh,
+                            tx = x + rightX * side * segRadius * 0.45f,
+                            ty = y + segRadius * 0.56f,
+                            tz = z + rightZ * side * segRadius * 0.45f,
+                            rotYDeg = yawDeg, rotXDeg = -22f, rotZDeg = side * -38f,
+                            sx = segRadius * 0.11f, sy = segRadius * 0.48f * pulse, sz = segRadius * 0.16f,
+                            primary = ZAMO_CYAN_RGB, secondary = ZAMO_GOLD_RGB, belly = ZAMO_VOID_RGB,
+                            metallic = 0.90f, emissive = 0.88f,
+                        )
+                    }
+                }
+            }
+            "lishu" -> {
+                // Dark Horror Snake (Black & Light Green): jagged obsidian bone-spikes glowing toxic green
+                drawMeshPart(
+                    mesh = coneMesh,
+                    tx = x, ty = y + segRadius * 1.00f, tz = z,
+                    rotYDeg = yawDeg, rotXDeg = -34f,
+                    sx = segRadius * 0.17f, sy = segRadius * 0.78f * pulse, sz = segRadius * 0.26f,
+                    primary = LISHU_TOXIC_RGB, secondary = LISHU_DARK_RGB, belly = LISHU_DARK_RGB,
+                    metallic = 0.60f, emissive = 0.88f,
+                )
+                if (segIndex % 4 == 2) {
+                    val rightX = -sin(angleRad)
+                    val rightZ = cos(angleRad)
+                    for (side in EYE_SIDES) {
+                        drawMeshPart(
+                            mesh = coneMesh,
+                            tx = x + rightX * side * segRadius * 0.44f,
+                            ty = y + segRadius * 0.50f,
+                            tz = z + rightZ * side * segRadius * 0.44f,
+                            rotYDeg = yawDeg, rotXDeg = -28f, rotZDeg = side * -44f,
+                            sx = segRadius * 0.10f, sy = segRadius * 0.44f * pulse, sz = segRadius * 0.14f,
+                            primary = LISHU_DARK_RGB, secondary = LISHU_TOXIC_RGB, belly = LISHU_TOXIC_RGB,
+                            metallic = 0.55f, emissive = 0.72f,
+                        )
+                    }
+                }
+            }
+            "zaman" -> {
+                // Lava Demon Snake (Red & Black): volcanic obsidian spines blazing with molten lava orange
+                drawMeshPart(
+                    mesh = coneMesh,
+                    tx = x, ty = y + segRadius * 1.02f, tz = z,
+                    rotYDeg = yawDeg, rotXDeg = -36f,
+                    sx = segRadius * 0.21f, sy = segRadius * 0.80f * pulse, sz = segRadius * 0.30f,
+                    primary = ZAMAN_LAVA_RED_RGB, secondary = ZAMAN_LAVA_ORANGE_RGB, belly = ZAMAN_OBSIDIAN_RGB,
+                    metallic = 0.82f, emissive = 0.90f,
+                )
+                if (segIndex % 4 == 2) {
+                    val rightX = -sin(angleRad)
+                    val rightZ = cos(angleRad)
+                    for (side in EYE_SIDES) {
+                        drawMeshPart(
+                            mesh = coneMesh,
+                            tx = x + rightX * side * segRadius * 0.46f,
+                            ty = y + segRadius * 0.54f,
+                            tz = z + rightZ * side * segRadius * 0.46f,
+                            rotYDeg = yawDeg, rotXDeg = -24f, rotZDeg = side * -42f,
+                            sx = segRadius * 0.12f, sy = segRadius * 0.46f * pulse, sz = segRadius * 0.16f,
+                            primary = ZAMAN_LAVA_ORANGE_RGB, secondary = ZAMAN_LAVA_RED_RGB, belly = ZAMAN_OBSIDIAN_RGB,
+                            metallic = 0.86f, emissive = 0.92f,
+                        )
+                    }
                 }
             }
         }
@@ -894,6 +1545,7 @@ class ArenaGLRenderer(
         headZ: Float,
         headAngle: Float,
         headRadius: Float,
+        skinId: String,
         eye: com.example.model.EyeStyle,
         acc: com.example.model.HeadAccessory,
         timeSec: Float,
@@ -906,74 +1558,185 @@ class ArenaGLRenderer(
         val rightZ = fwdX
         val yawDeg = Math3D.angleRadToYawDeg(headAngle)
 
-        // Expressive angled reptile eyes nestled under brow shields + slit pupil + specular catchlight + tiny fangs
+        val isAstralZamo = skinId == "zamo"
+        val isHorrorLishu = skinId == "lishu"
+        val isLavaZaman = skinId == "zaman"
+
+        val scleraRgb = when {
+            isAstralZamo -> ZAMO_VOID_RGB
+            isHorrorLishu -> LISHU_DARK_RGB
+            isLavaZaman -> ZAMAN_OBSIDIAN_RGB
+            else -> eye.scleraRgb
+        }
+        val irisRgb = when {
+            isAstralZamo -> ZAMO_GOLD_RGB
+            isHorrorLishu -> LISHU_TOXIC_RGB
+            isLavaZaman -> ZAMAN_LAVA_ORANGE_RGB
+            else -> eye.irisRgb
+        }
+
+        // Expressive, realistic 3D eyes tailored to each skin identity
         for (side in EYE_SIDES) {
-            val ex = headX + fwdX * headRadius * 0.36f + rightX * side * headRadius * 0.55f
-            val ez = headZ + fwdZ * headRadius * 0.36f + rightZ * side * headRadius * 0.55f
-            val ey = headY + headRadius * 0.32f
-            val er = headRadius * 0.26f
+            val ex = headX + fwdX * headRadius * 0.36f + rightX * side * headRadius * 0.48f
+            val ez = headZ + fwdZ * headRadius * 0.36f + rightZ * side * headRadius * 0.48f
+            val ey = headY + headRadius * 0.56f
+            val er = headRadius * when {
+                isAstralZamo -> 0.34f
+                isHorrorLishu -> 0.33f
+                isLavaZaman -> 0.32f
+                else -> 0.31f
+            }
             drawMeshPart(
                 mesh = sphereMesh, tx = ex, ty = ey, tz = ez,
-                rotYDeg = yawDeg + side * -15f,
-                sx = er * 0.85f, sy = er * 0.96f, sz = er * 1.12f,
-                primary = eye.scleraRgb, secondary = eye.scleraRgb, belly = eye.scleraRgb,
-                metallic = 0.35f, emissive = 0.24f,
+                rotYDeg = yawDeg + side * -12f,
+                sx = er * 0.96f, sy = er * 1.02f, sz = er * 1.12f,
+                primary = scleraRgb, secondary = scleraRgb, belly = scleraRgb,
+                metallic = 0.35f, emissive = if (isAstralZamo || isHorrorLishu || isLavaZaman) 0.16f else 0.44f,
             )
-            // Colored iris ring
-            val px = ex + fwdX * er * 0.42f + rightX * side * er * 0.14f
-            val pz = ez + fwdZ * er * 0.42f + rightZ * side * er * 0.14f
-            val pr = er * 0.68f
+            // Colored vivid iris clearly visible above head silhouette
+            val px = ex + fwdX * er * 0.38f + rightX * side * er * 0.14f
+            val pz = ez + fwdZ * er * 0.38f + rightZ * side * er * 0.14f
+            val pr = er * 0.80f
             drawMeshPart(
-                mesh = sphereMesh, tx = px, ty = ey + er * 0.04f, tz = pz,
-                rotYDeg = yawDeg + side * -15f,
-                sx = pr * 0.72f, sy = pr * 0.92f, sz = pr * 0.90f,
-                primary = eye.irisRgb, secondary = eye.irisRgb, belly = eye.irisRgb,
-                metallic = 0.20f, emissive = eye.glowStrength,
+                mesh = sphereMesh, tx = px, ty = ey + er * 0.22f, tz = pz,
+                rotYDeg = yawDeg + side * -12f,
+                sx = pr * 0.86f, sy = pr * 0.94f, sz = pr * 0.98f,
+                primary = irisRgb, secondary = irisRgb, belly = irisRgb,
+                metallic = 0.25f, emissive = if (isAstralZamo || isHorrorLishu || isLavaZaman) 0.96f else maxOf(eye.glowStrength, 0.45f),
             )
-            // Reptilian slit pupil + crisp catchlight
+            // Sharp intimidating vertical slit pupil across all fierce combat & legendary skins
             drawMeshPart(
                 mesh = sphereMesh,
-                tx = px + fwdX * pr * 0.42f,
-                ty = ey + er * 0.04f,
-                tz = pz + fwdZ * pr * 0.42f,
-                rotYDeg = yawDeg + side * -15f,
-                sx = pr * 0.28f, sy = pr * 0.66f, sz = pr * 0.42f,
+                tx = px + fwdX * pr * 0.35f,
+                ty = ey + er * 0.30f,
+                tz = pz + fwdZ * pr * 0.35f,
+                rotYDeg = yawDeg + side * -12f,
+                sx = pr * 0.26f,
+                sy = pr * 0.72f,
+                sz = pr * 0.42f,
                 primary = PUPIL_BLACK_RGB, secondary = PUPIL_BLACK_RGB, belly = PUPIL_BLACK_RGB,
-                metallic = 0.9f, emissive = 0f,
+                metallic = 0.92f, emissive = 0f,
             )
+            // Bright glossy catchlight glint
             drawMeshPart(
                 mesh = sphereMesh,
-                tx = px + fwdX * pr * 0.52f + rightX * side * pr * 0.18f,
-                ty = ey + er * 0.34f,
-                tz = pz + fwdZ * pr * 0.52f + rightZ * side * pr * 0.18f,
-                sx = pr * 0.20f, sy = pr * 0.20f, sz = pr * 0.20f,
-                primary = EYE_CATCHLIGHT_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = EYE_CATCHLIGHT_RGB,
-                metallic = 0.1f, emissive = 0.95f,
+                tx = px + fwdX * pr * 0.42f + rightX * side * pr * 0.18f,
+                ty = ey + er * 0.56f,
+                tz = pz + fwdZ * pr * 0.42f + rightZ * side * pr * 0.18f,
+                sx = pr * 0.24f,
+                sy = pr * 0.24f,
+                sz = pr * 0.24f,
+                primary = if (isAstralZamo) ZAMO_CYAN_RGB else EYE_CATCHLIGHT_RGB,
+                secondary = EYE_CATCHLIGHT_RGB,
+                belly = EYE_CATCHLIGHT_RGB,
+                metallic = 0.1f, emissive = 1.0f,
+            )
+            // Sculpted menacing supraorbital brow ridge for fierce legendary & combat expressions
+            val browColor = when {
+                isAstralZamo -> ZAMO_GOLD_RGB
+                isLavaZaman -> ZAMAN_LAVA_RED_RGB
+                isHorrorLishu -> LISHU_DARK_RGB
+                else -> PUPIL_BLACK_RGB
+            }
+            drawMeshPart(
+                mesh = cylinderMesh,
+                tx = ex + fwdX * headRadius * 0.08f,
+                ty = ey + er * 0.78f,
+                tz = ez + fwdZ * headRadius * 0.08f,
+                rotYDeg = yawDeg + side * -18f,
+                rotZDeg = side * 24f,
+                sx = headRadius * 0.10f,
+                sy = headRadius * 0.46f,
+                sz = headRadius * 0.14f,
+                primary = browColor, secondary = browColor, belly = browColor,
+                metallic = if (isAstralZamo) 0.92f else 0.5f,
+                emissive = when {
+                    isAstralZamo -> 0.72f
+                    isLavaZaman -> 0.55f
+                    else -> 0.12f
+                },
             )
 
-            // Subtle dark snout nostrils
+            // Sculpted dark snout nostrils
             drawMeshPart(
                 mesh = sphereMesh,
-                tx = headX + fwdX * headRadius * 1.06f + rightX * side * headRadius * 0.15f,
-                ty = headY + headRadius * 0.16f,
-                tz = headZ + fwdZ * headRadius * 1.06f + rightZ * side * headRadius * 0.15f,
-                sx = headRadius * 0.055f, sy = headRadius * 0.042f, sz = headRadius * 0.075f,
+                tx = headX + fwdX * headRadius * 1.04f + rightX * side * headRadius * 0.16f,
+                ty = headY + headRadius * 0.20f,
+                tz = headZ + fwdZ * headRadius * 1.04f + rightZ * side * headRadius * 0.16f,
+                sx = headRadius * 0.06f, sy = headRadius * 0.046f, sz = headRadius * 0.08f,
                 primary = PUPIL_BLACK_RGB, secondary = PUPIL_BLACK_RGB, belly = PUPIL_BLACK_RGB,
                 metallic = 0.1f, emissive = 0f,
             )
 
-            // Twin pearly viper fangs tucked under front lip
-            drawMeshPart(
-                mesh = coneMesh,
-                tx = headX + fwdX * headRadius * 0.92f + rightX * side * headRadius * 0.24f,
-                ty = headY - headRadius * 0.22f,
-                tz = headZ + fwdZ * headRadius * 0.92f + rightZ * side * headRadius * 0.24f,
-                rotYDeg = yawDeg,
-                rotXDeg = 165f,
-                sx = headRadius * 0.055f, sy = headRadius * 0.18f, sz = headRadius * 0.055f,
-                primary = EYE_CATCHLIGHT_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = EYE_CATCHLIGHT_RGB,
-                metallic = 0.65f, emissive = 0.18f,
-            )
+            // Teeth & Fangs: jagged horror teeth for Lishu, molten demon fangs for Zaman, gilded dragon fangs for Zamo
+            if (isHorrorLishu) {
+                for (toothIdx in 0..2) {
+                    val fwdFactor = 0.96f - toothIdx * 0.16f
+                    val latFactor = 0.22f + toothIdx * 0.17f
+                    val toothLen = if (toothIdx == 0) 0.54f else if (toothIdx == 1) 0.40f else 0.30f
+                    val toothW = if (toothIdx == 0) 0.115f else 0.09f
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX + fwdX * headRadius * fwdFactor + rightX * side * headRadius * latFactor,
+                        ty = headY - headRadius * 0.18f,
+                        tz = headZ + fwdZ * headRadius * fwdFactor + rightZ * side * headRadius * latFactor,
+                        rotYDeg = yawDeg,
+                        rotXDeg = 160f,
+                        rotZDeg = side * 10f,
+                        sx = headRadius * toothW, sy = headRadius * toothLen, sz = headRadius * toothW,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = LISHU_TOXIC_RGB, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.55f, emissive = 0.42f,
+                    )
+                }
+            } else if (isLavaZaman) {
+                // Sharp protruding double demon fangs
+                for (toothIdx in 0..1) {
+                    val fwdFactor = 0.94f - toothIdx * 0.18f
+                    val latFactor = 0.24f + toothIdx * 0.16f
+                    val toothLen = if (toothIdx == 0) 0.42f else 0.26f
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX + fwdX * headRadius * fwdFactor + rightX * side * headRadius * latFactor,
+                        ty = headY - headRadius * 0.20f,
+                        tz = headZ + fwdZ * headRadius * fwdFactor + rightZ * side * headRadius * latFactor,
+                        rotYDeg = yawDeg,
+                        rotXDeg = 162f,
+                        sx = headRadius * 0.09f, sy = headRadius * toothLen, sz = headRadius * 0.09f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = ZAMAN_LAVA_ORANGE_RGB, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.65f, emissive = 0.36f,
+                    )
+                }
+            } else if (isAstralZamo) {
+                // Sharp gilded double astral dragon fangs
+                for (toothIdx in 0..1) {
+                    val fwdFactor = 0.94f - toothIdx * 0.17f
+                    val latFactor = 0.23f + toothIdx * 0.16f
+                    val toothLen = if (toothIdx == 0) 0.44f else 0.28f
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX + fwdX * headRadius * fwdFactor + rightX * side * headRadius * latFactor,
+                        ty = headY - headRadius * 0.20f,
+                        tz = headZ + fwdZ * headRadius * fwdFactor + rightZ * side * headRadius * latFactor,
+                        rotYDeg = yawDeg,
+                        rotXDeg = 161f,
+                        sx = headRadius * 0.092f, sy = headRadius * toothLen, sz = headRadius * 0.092f,
+                        primary = ZAMO_GOLD_RGB, secondary = ZAMO_CYAN_RGB, belly = ZAMO_GOLD_RGB,
+                        metallic = 0.92f, emissive = 0.56f,
+                    )
+                }
+            } else {
+                drawMeshPart(
+                    mesh = coneMesh,
+                    tx = headX + fwdX * headRadius * 0.90f + rightX * side * headRadius * 0.24f,
+                    ty = headY - headRadius * 0.20f,
+                    tz = headZ + fwdZ * headRadius * 0.90f + rightZ * side * headRadius * 0.24f,
+                    rotYDeg = yawDeg,
+                    rotXDeg = 165f,
+                    sx = headRadius * 0.056f, sy = headRadius * 0.20f, sz = headRadius * 0.056f,
+                    primary = EYE_CATCHLIGHT_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = EYE_CATCHLIGHT_RGB,
+                    metallic = 0.65f, emissive = 0.18f,
+                )
+            }
         }
 
         // Flickering forked serpent tongue (periodic darts, faster while boosting)
@@ -992,12 +1755,108 @@ class ArenaGLRenderer(
                 sx = headRadius * 0.58f,
                 sy = headRadius * 0.58f,
                 sz = headRadius * (0.15f + 0.78f * ext),
-                primary = TONGUE_CRIMSON_RGB,
-                secondary = TONGUE_TIP_RGB,
-                belly = TONGUE_CRIMSON_RGB,
-                metallic = 0.15f,
-                emissive = 0.55f,
+                primary = when {
+                    isHorrorLishu -> LISHU_TOXIC_RGB
+                    isAstralZamo -> ZAMO_CYAN_RGB
+                    else -> TONGUE_CRIMSON_RGB
+                },
+                secondary = when {
+                    isLavaZaman -> ZAMAN_LAVA_ORANGE_RGB
+                    isAstralZamo -> ZAMO_GOLD_RGB
+                    else -> TONGUE_TIP_RGB
+                },
+                belly = if (isAstralZamo) ZAMO_VOID_RGB else TONGUE_CRIMSON_RGB,
+                metallic = if (isAstralZamo) 0.45f else 0.15f,
+                emissive = if (isAstralZamo) 0.85f else 0.60f,
             )
+        }
+
+        // Signature head horns & crests matching exact skin identities
+        when (skinId) {
+            "zamo" -> {
+                // Imperial Astral Dragon: sweeping celestial-gold crown horns + floating astral-cyan orbs & cheek spines
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.22f + rightX * side * headRadius * 0.52f,
+                        ty = headY + headRadius * 0.96f,
+                        tz = headZ - fwdZ * headRadius * 0.22f + rightZ * side * headRadius * 0.52f,
+                        rotYDeg = yawDeg, rotXDeg = -34f, rotZDeg = side * -34f,
+                        sx = headRadius * 0.22f, sy = headRadius * 1.18f, sz = headRadius * 0.22f,
+                        primary = ZAMO_GOLD_RGB, secondary = ZAMO_VOID_RGB, belly = ZAMO_GOLD_RGB,
+                        metallic = 0.95f, emissive = 0.72f,
+                    )
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = headX - fwdX * headRadius * 0.34f + rightX * side * headRadius * 0.74f,
+                        ty = headY + headRadius * 1.46f + 0.06f * sin(timeSec * 5.0f + side),
+                        tz = headZ - fwdZ * headRadius * 0.34f + rightZ * side * headRadius * 0.74f,
+                        sx = headRadius * 0.15f, sy = headRadius * 0.15f, sz = headRadius * 0.15f,
+                        primary = ZAMO_CYAN_RGB, secondary = ZAMO_GOLD_RGB, belly = ZAMO_CYAN_RGB,
+                        metallic = 0.90f, emissive = 1.0f,
+                    )
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.04f + rightX * side * headRadius * 0.80f,
+                        ty = headY + headRadius * 0.24f,
+                        tz = headZ - fwdZ * headRadius * 0.04f + rightZ * side * headRadius * 0.80f,
+                        rotYDeg = yawDeg, rotXDeg = -20f, rotZDeg = side * -68f,
+                        sx = headRadius * 0.12f, sy = headRadius * 0.58f, sz = headRadius * 0.16f,
+                        primary = ZAMO_VOID_RGB, secondary = ZAMO_GOLD_RGB, belly = ZAMO_CYAN_RGB,
+                        metallic = 0.90f, emissive = 0.74f,
+                    )
+                }
+            }
+            "lishu" -> {
+                // Dark Horror Snake: crooked black & glowing light-green jagged horror horns & cheek spines
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.22f + rightX * side * headRadius * 0.52f,
+                        ty = headY + headRadius * 0.94f,
+                        tz = headZ - fwdZ * headRadius * 0.22f + rightZ * side * headRadius * 0.52f,
+                        rotYDeg = yawDeg, rotXDeg = -34f, rotZDeg = side * -38f,
+                        sx = headRadius * 0.20f, sy = headRadius * 1.18f, sz = headRadius * 0.20f,
+                        primary = LISHU_DARK_RGB, secondary = LISHU_TOXIC_RGB, belly = LISHU_TOXIC_RGB,
+                        metallic = 0.65f, emissive = 0.78f,
+                    )
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.10f + rightX * side * headRadius * 0.78f,
+                        ty = headY + headRadius * 0.24f,
+                        tz = headZ - fwdZ * headRadius * 0.10f + rightZ * side * headRadius * 0.78f,
+                        rotYDeg = yawDeg, rotXDeg = -20f, rotZDeg = side * -64f,
+                        sx = headRadius * 0.13f, sy = headRadius * 0.66f, sz = headRadius * 0.13f,
+                        primary = LISHU_TOXIC_RGB, secondary = LISHU_DARK_RGB, belly = LISHU_TOXIC_RGB,
+                        metallic = 0.60f, emissive = 0.90f,
+                    )
+                }
+            }
+            "zaman" -> {
+                // Lava Demon Snake: sweeping obsidian & molten red demon horns + fiery jaw crests
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.24f + rightX * side * headRadius * 0.54f,
+                        ty = headY + headRadius * 0.98f,
+                        tz = headZ - fwdZ * headRadius * 0.24f + rightZ * side * headRadius * 0.54f,
+                        rotYDeg = yawDeg, rotXDeg = -36f, rotZDeg = side * -34f,
+                        sx = headRadius * 0.24f, sy = headRadius * 1.28f, sz = headRadius * 0.24f,
+                        primary = ZAMAN_OBSIDIAN_RGB, secondary = ZAMAN_LAVA_RED_RGB, belly = ZAMAN_LAVA_ORANGE_RGB,
+                        metallic = 0.88f, emissive = 0.68f,
+                    )
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.12f + rightX * side * headRadius * 0.82f,
+                        ty = headY + headRadius * 0.28f,
+                        tz = headZ - fwdZ * headRadius * 0.12f + rightZ * side * headRadius * 0.82f,
+                        rotYDeg = yawDeg, rotXDeg = -24f, rotZDeg = side * -68f,
+                        sx = headRadius * 0.14f, sy = headRadius * 0.72f, sz = headRadius * 0.14f,
+                        primary = ZAMAN_LAVA_RED_RGB, secondary = ZAMAN_LAVA_ORANGE_RGB, belly = ZAMAN_OBSIDIAN_RGB,
+                        metallic = 0.86f, emissive = 0.94f,
+                    )
+                }
+            }
         }
 
         when (acc.id) {
@@ -1119,14 +1978,16 @@ class ArenaGLRenderer(
         metallic: Float,
         emissive: Float,
         patternType: Int,
+        alpha: Float = 1f,
     ) {
+        if (meshProgram == 0) return
         GLES20.glUniform3fv(mColorPrimaryLoc, 1, primary, 0)
         GLES20.glUniform3fv(mColorSecondaryLoc, 1, secondary, 0)
         GLES20.glUniform3fv(mColorBellyLoc, 1, belly, 0)
         GLES20.glUniform1f(mMetallicLoc, metallic)
         GLES20.glUniform1f(mEmissiveLoc, emissive)
         GLES20.glUniform1i(mPatternTypeLoc, patternType)
-        GLES20.glUniform1f(mAlphaLoc, 1f)
+        GLES20.glUniform1f(mAlphaLoc, alpha)
     }
 
     private fun drawMeshTransformOnly(
@@ -1142,6 +2003,7 @@ class ArenaGLRenderer(
         sz: Float = 1f,
         segPhase: Float = 0f,
     ) {
+        if (meshProgram == 0) return
         Math3D.setModelMatrix(modelMatrix, tx, ty, tz, rotYDeg, rotXDeg, rotZDeg, sx, sy, sz)
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
         GLES20.glUniformMatrix4fv(mMvpLoc, 1, false, mvpMatrix, 0)
@@ -1225,5 +2087,21 @@ class ArenaGLRenderer(
         private val GOLD_ORB_C = floatArrayOf(1f, 0.9f, 0.4f)
         private val PYLON_BASE_A = floatArrayOf(0.14f, 0.18f, 0.28f)
         private val PYLON_BASE_B = floatArrayOf(0.1f, 0.1f, 0.2f)
+        private val NEON_CORE_A = floatArrayOf(0.06f, 0.10f, 0.24f)
+        private val NEON_CORE_B = floatArrayOf(0.04f, 0.06f, 0.16f)
+        private val BT_OPPONENT_OUTLINE_RGB = floatArrayOf(1.00f, 0.08f, 0.12f)
+        private val BOSS_OUTLINE_RGB = floatArrayOf(1.00f, 0.10f, 0.16f)
+        private val ZAMO_VOID_RGB = floatArrayOf(0.08f, 0.05f, 0.22f)
+        private val ZAMO_GOLD_RGB = floatArrayOf(1.00f, 0.80f, 0.24f)
+        private val ZAMO_CYAN_RGB = floatArrayOf(0.14f, 0.88f, 1.00f)
+        private val LISHU_DARK_RGB = floatArrayOf(0.05f, 0.07f, 0.05f)
+        private val LISHU_TOXIC_RGB = floatArrayOf(0.46f, 1.00f, 0.34f)
+        private val ZAMAN_OBSIDIAN_RGB = floatArrayOf(0.07f, 0.04f, 0.04f)
+        private val ZAMAN_LAVA_RED_RGB = floatArrayOf(0.98f, 0.14f, 0.05f)
+        private val ZAMAN_LAVA_ORANGE_RGB = floatArrayOf(1.00f, 0.50f, 0.08f)
+        private val FAT_OUTLINE_RGB = floatArrayOf(1.00f, 0.48f, 0.18f)
+        private val SKILL_SHIELD_RGB = floatArrayOf(0.10f, 0.95f, 0.72f)
+        private val SKILL_SPEED_RGB = floatArrayOf(0.92f, 0.30f, 1.00f)
+        private val SKILL_HEAL_RGB = floatArrayOf(0.28f, 0.92f, 0.50f)
     }
 }

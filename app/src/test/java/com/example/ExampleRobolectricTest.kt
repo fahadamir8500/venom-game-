@@ -60,6 +60,13 @@ class ExampleRobolectricTest {
 
             val leaderboard = repo.observeOfflineLeaderboard().first()
             assertTrue(leaderboard.any { it.id == "local_self" && it.bestScore == 920L })
+
+            // Verify DP avatar persistence
+            assertTrue(com.example.model.AvatarCatalog.avatars.size >= 5)
+            val avRes = repo.updateAvatar("zaman")
+            assertTrue(avRes.isSuccess)
+            val afterAvatar = repo.observeProfile().first()
+            assertEquals("zaman", afterAvatar.equippedAvatar)
         } finally {
             db.close()
         }
@@ -75,5 +82,39 @@ class ExampleRobolectricTest {
         } finally {
             bt.release()
         }
+    }
+
+    @Test
+    fun `main activity launches and cycles lifecycle without crashing`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+        val activity = controller.get()
+        assertTrue(!activity.isFinishing)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun `isolated view renderers share config safely and guard inactive or released frames`() {
+        val sim = com.example.engine.ArenaSimulation(arenaRadius = 50f)
+        val shared = com.example.render.ArenaGLRenderer(sim)
+        val viewA = com.example.render.ArenaGLRenderer(sim, sharedConfig = shared)
+        val viewB = com.example.render.ArenaGLRenderer(sim, sharedConfig = shared)
+
+        shared.sceneMode = com.example.render.RenderSceneMode.SHOP_PREVIEW
+        shared.previewSkinId = "zamo"
+        shared.requestCameraSnap()
+
+        viewA.onDrawFrame(null)
+        viewA.activeForRendering = false
+        viewA.onDrawFrame(null)
+        viewA.release()
+        viewA.release()
+
+        assertTrue(viewB.activeForRendering)
+        assertEquals(com.example.render.RenderSceneMode.SHOP_PREVIEW, shared.sceneMode)
+        viewB.onDrawFrame(null)
+        viewB.release()
     }
 }

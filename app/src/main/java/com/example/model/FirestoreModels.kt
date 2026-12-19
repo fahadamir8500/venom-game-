@@ -31,6 +31,7 @@ data class UserProfile(
     val equippedEye: String = "classic_reptile",
     val equippedAccessory: String = "none",
     val equippedTrail: String = "standard_spark",
+    val equippedAvatar: String = "viper",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -46,6 +47,7 @@ data class LeaderboardEntry(
     val highestLength: Long = 10L,
     val totalVictories: Long = 0L,
     val equippedSkin: String = "emerald_viper",
+    val equippedAvatar: String = "viper",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -83,6 +85,8 @@ data class RoomPlayer(
     val eyeId: String = "classic_reptile",
     val accessoryId: String = "none",
     val trailId: String = "standard_spark",
+    val activeSkill: String = "",
+    val avatarId: String = "viper",
     val ready: Boolean = false,
     val alive: Boolean = true,
     val boosting: Boolean = false,
@@ -94,7 +98,25 @@ data class RoomPlayer(
     val kills: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    fun resolvedTrailId(): String = trailId.substringBefore('#').ifBlank { "standard_spark" }
+
+    fun resolvedActiveSkill(): String =
+        activeSkill.ifBlank {
+            trailId.substringAfter('#', "").substringBefore('#')
+        }.trim()
+
+    fun resolvedPickupClaim(): Pair<Int, Int>? {
+        val afterFirst = trailId.substringAfter('#', "")
+        val claimPart = afterFirst.substringAfter('#', "").trim()
+        if (claimPart.isEmpty()) return null
+        val sep = claimPart.indexOf(':')
+        if (sep <= 0) return null
+        val id = claimPart.substring(0, sep).toIntOrNull() ?: return null
+        val epoch = claimPart.substring(sep + 1).toIntOrNull() ?: return null
+        return id to epoch
+    }
+}
 
 data class AppSettings(
     val musicVolume: Float = 0.65f,
@@ -105,4 +127,5 @@ data class AppSettings(
     val hapticsEnabled: Boolean = true,
     // Timestamp in milliseconds of the last claimed Daily Reward
     val lastDailyRewardAtMs: Long = 0L,
+    val skillLevels: Map<SkillType, Int> = emptyMap(),
 )

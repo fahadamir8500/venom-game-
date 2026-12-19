@@ -3,6 +3,11 @@ package com.example.ui
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -10,10 +15,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,21 +30,28 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -61,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -75,12 +89,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.minimumInteractiveComponentSize
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 import com.example.engine.ArenaHudSnapshot
 import com.example.engine.Math3D
 import com.example.model.GameMode
+import com.example.model.SkillType
 import com.example.render.ArenaGLRenderer
 import com.example.render.ArenaGLView
 
@@ -94,18 +114,27 @@ fun GameplayScreen(
     hapticsEnabled: Boolean = true,
     onSteerAngle: (Float?) -> Unit,
     onBoostHeld: (Boolean) -> Unit,
+    onActivateSkill: (SkillType) -> Unit = {},
     onTogglePause: () -> Unit,
+    onCycleSpectator: (Int) -> Unit = {},
+    onLeaveSpectator: () -> Unit = {},
+    onRespawnBt: () -> Unit = {},
     onRestart: () -> Unit,
     onExitToMenu: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     BackHandler {
-        if (hud.matchResult != null) onExitToMenu() else onTogglePause()
+        when {
+            hud.matchResult != null -> onExitToMenu()
+            hud.isSpectating && !isPaused -> onTogglePause()
+            else -> onTogglePause()
+        }
     }
 
     // Keyboard WASD / Arrow / Space / Escape state
     val pressedKeys = remember { mutableSetOf<Int>() }
     fun updateKeyboardSteer() {
+        if (hud.isSpectating) return
         var kx = 0f
         var kz = 0f
         if (AndroidKeyEvent.KEYCODE_W in pressedKeys || AndroidKeyEvent.KEYCODE_DPAD_UP in pressedKeys) kz -= 1f
@@ -122,9 +151,9 @@ fun GameplayScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
-    // Clear boost and held keys when match ends or pauses
-    LaunchedEffect(isPaused, hud.matchResult) {
-        if (isPaused || hud.matchResult != null) {
+    // Clear boost and held keys when match ends, enters spectator mode, or pauses
+    LaunchedEffect(isPaused, hud.isSpectating, hud.matchResult) {
+        if (isPaused || hud.isSpectating || hud.matchResult != null) {
             pressedKeys.clear()
             onBoostHeld(false)
         }
@@ -132,12 +161,12 @@ fun GameplayScreen(
 
     // Subtle tactile haptics on coin pickups & eliminations
     LaunchedEffect(hud.coinsCollected) {
-        if (hapticsEnabled && hud.coinsCollected > 0 && !isPaused && hud.matchResult == null) {
+        if (hapticsEnabled && hud.coinsCollected > 0 && !isPaused && !hud.isSpectating && hud.matchResult == null) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
     LaunchedEffect(hud.kills) {
-        if (hapticsEnabled && hud.kills > 0 && !isPaused && hud.matchResult == null) {
+        if (hapticsEnabled && hud.kills > 0 && !isPaused && !hud.isSpectating && hud.matchResult == null) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
     }
@@ -155,6 +184,19 @@ fun GameplayScreen(
                             onTogglePause()
                             return@onPreviewKeyEvent true
                         }
+                        if (hud.isSpectating) {
+                            when (code) {
+                                AndroidKeyEvent.KEYCODE_A, AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    onCycleSpectator(-1)
+                                    return@onPreviewKeyEvent true
+                                }
+                                AndroidKeyEvent.KEYCODE_D, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    onCycleSpectator(1)
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            return@onPreviewKeyEvent false
+                        }
                         if (code == AndroidKeyEvent.KEYCODE_SPACE || code == AndroidKeyEvent.KEYCODE_BUTTON_A) {
                             onBoostHeld(true)
                             return@onPreviewKeyEvent true
@@ -163,6 +205,7 @@ fun GameplayScreen(
                         updateKeyboardSteer()
                     }
                     KeyEventType.KeyUp -> {
+                        if (hud.isSpectating) return@onPreviewKeyEvent false
                         if (code == AndroidKeyEvent.KEYCODE_SPACE || code == AndroidKeyEvent.KEYCODE_BUTTON_A) {
                             onBoostHeld(false)
                             return@onPreviewKeyEvent true
@@ -177,276 +220,197 @@ fun GameplayScreen(
         // 3D Game World
         ArenaGLView(renderer = renderer, modifier = Modifier.fillMaxSize())
 
-        // Danger border vignette when close to wall
-        if (hud.nearWallDanger && hud.matchResult == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            0.65f to Color.Transparent,
-                            1.0f to Color(0x55FF2E54),
+        // Floating screen-space BOSS tag hovering over live Boss OR the player who defeated the Boss
+        if ((hud.bossAlive || hud.bossSlayerAlive) && hud.bossOnScreen && hud.matchResult == null && !isPaused) {
+            val isSlayerBadge = !hud.bossAlive && hud.bossSlayerAlive
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val px = (hud.bossScreenNormX.coerceIn(0.08f, 0.92f) * constraints.maxWidth)
+                val py = (hud.bossScreenNormY.coerceIn(0.14f, 0.86f) * constraints.maxHeight)
+                val badgeOffsetX = with(LocalDensity.current) { 30.dp.toPx() }
+                val badgeOffsetY = with(LocalDensity.current) { 18.dp.toPx() }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSlayerBadge) Color(0xE60B241E) else Color(0xE6280812),
+                    border = BorderStroke(1.2.dp, if (isSlayerBadge) Color(0xFF00E5A3) else Color(0xFFFF2E4C)),
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (px - badgeOffsetX).roundToInt().coerceIn(8, (constraints.maxWidth - 120).coerceAtLeast(8)),
+                                y = (py - badgeOffsetY).roundToInt().coerceIn(8, (constraints.maxHeight - 48).coerceAtLeast(8)),
+                            )
+                        }
+                        .testTag("boss_floating_label"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        BossCrownIcon(
+                            tint = Color(0xFFFFD54F),
+                            jewelColor = if (isSlayerBadge) Color(0xFF00E5A3) else Color(0xFFFF3A52),
+                            modifier = Modifier.size(13.dp),
                         )
-                    )
-            )
+                        Text(
+                            text = "BOSS",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.sp,
+                            ),
+                            color = Color(0xFFFFD54F),
+                        )
+                    }
+                }
+            }
         }
 
-        // Adaptive HUD Overlay
+        // Adaptive Non-Overlapping HUD Overlay
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .padding(12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            val isCompactWidth = maxWidth < 380.dp
-            val isShortHeight = maxHeight < 460.dp
-            val leaderboardMaxW = if (isCompactWidth) 154.dp else 196.dp
-            val minimapSize = if (isCompactWidth || isShortHeight) 66.dp else 80.dp
-            val boostButtonSize = if (isShortHeight) 84.dp else 98.dp
-
-            // Top-Left: Live Leaderboard with rank medal dots
-            Surface(
-                modifier = Modifier.align(Alignment.TopStart).widthIn(max = leaderboardMaxW),
-                color = Color(0xBF080D19),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Color(0xFF283856)),
-            ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "TOP ARENA",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
-                        Text(
-                            text = "#${hud.playerRank}/${hud.totalSnakes}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    hud.leaderboard.forEachIndexed { idx, entry ->
-                        val medalColor = when (idx) {
-                            0 -> Color(0xFFFFC845)
-                            1 -> Color(0xFFCBD5E1)
-                            2 -> Color(0xFFE07A38)
-                            else -> Color(0xFF64748B)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (entry.isPlayer) Color(0x2800E5A3) else Color.Transparent)
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(medalColor)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "${idx + 1}. ${entry.name.take(10)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (entry.isPlayer) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (entry.isPlayer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                )
-                            }
-                            Text(
-                                text = "${entry.score}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (entry.isPlayer) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+            val isCompactWidth = maxWidth < 460.dp
+            val isShortHeight = maxHeight < 430.dp
+            val isNarrowWideHud = maxWidth < 680.dp
+            val leaderboardMaxW = when {
+                isCompactWidth -> 144.dp
+                isShortHeight || isNarrowWideHud -> 162.dp
+                else -> 186.dp
             }
+            val minimapSize = if (isCompactWidth || isShortHeight) 56.dp else 66.dp
+            val boostButtonSize = if (isShortHeight) 78.dp else 90.dp
+            val skillButtonSize = if (isShortHeight) 52.dp else 58.dp
+            val joystickRadius = if (isShortHeight) 40.dp else 48.dp
+            val showAliveCounter = mode.isMultiplayer || mode == GameMode.ARENA_BATTLE
 
-            // Top-Center: Score, Length, Coins, Timer + Kill Feed Callout
+            // TOP-LEFT CORNER: Compact Leaderboard + Compact 1-line Boss Banner underneath (nothing in top-center)
             Column(
-                modifier = Modifier.align(Alignment.TopCenter),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.align(Alignment.TopStart),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Surface(
-                    color = Color(0xCC080D19),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, Color(0xFF283856)),
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            HudMetric("SCORE", "${hud.score}", MaterialTheme.colorScheme.primary)
-                            HudMetric("LEN", "${hud.length}", MaterialTheme.colorScheme.secondary)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text("${hud.coinsCollected}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
-                            }
-                            val rem = hud.remainingSeconds
-                            if (rem != null) {
-                                val m = rem / 60
-                                val s = rem % 60
-                                HudMetric("TIME", String.format(java.util.Locale.US, "%d:%02d", m, s), if (rem <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                        // Integrated slim boost energy gauge bar
-                        Box(
-                            modifier = Modifier
-                                .width(150.dp)
-                                .height(3.dp)
-                                .padding(horizontal = 8.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF1A2438)),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(hud.boostFraction.coerceIn(0f, 1f))
-                                    .background(
-                                        if (hud.isBoosting) MaterialTheme.colorScheme.tertiary
-                                        else MaterialTheme.colorScheme.primary
-                                    ),
-                            )
-                        }
-                        Spacer(Modifier.height(3.dp))
-                    }
-                }
+                LeaderboardHudCard(
+                    hud = hud,
+                    showAliveCounter = showAliveCounter,
+                    maxRows = if (isShortHeight) 3 else 4,
+                    modifier = Modifier.widthIn(max = leaderboardMaxW),
+                )
+                BossStatusHudPill(
+                    hud = hud,
+                    modifier = Modifier.widthIn(max = leaderboardMaxW + 26.dp),
+                )
+            }
 
-                AnimatedVisibility(
-                    visible = hud.killFeedText != null,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut(),
+            // TOP-RIGHT CORNER: Compact Score/Stats + Small Radar Minimap + Pause, with short corner notifications below
+            Column(
+                modifier = Modifier.align(Alignment.TopEnd),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xE02A1215),
-                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.tertiary),
+                    ScoreStatusHudPill(
+                        hud = hud,
+                        showAliveCounter = showAliveCounter,
+                        compact = true,
+                    )
+                    RadarMinimapSurface(hud = hud, minimapSize = minimapSize)
+                    PauseHudButton(onTogglePause = onTogglePause)
+                }
+                KillFeedBanner(hud.killFeedText)
+            }
+
+            // Controls Layer (when alive & unpaused) OR Spectator Deck (when eliminated in Battle Royale)
+            if (!isPaused && hud.matchResult == null) {
+                if (hud.isSpectating) {
+                    SpectatorHudBar(
+                        hud = hud,
+                        showRespawn = mode == GameMode.BLUETOOTH_MULTIPLAYER,
+                        onRespawn = onRespawnBt,
+                        onCycleSpectator = onCycleSpectator,
+                        onLeaveSpectator = onLeaveSpectator,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .widthIn(max = 540.dp)
+                            .fillMaxWidth(),
+                    )
+                } else {
+                    // Left/Bottom Virtual Joystick Steer Zone sized cleanly below HUD
+                    VirtualJoystick(
+                        floating = floatingJoystick,
+                        joystickRadiusDp = joystickRadius,
+                        onDirectionAngle = onSteerAngle,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(0.36f)
+                            .fillMaxHeight(if (isShortHeight) 0.48f else 0.52f)
+                            .testTag("virtual_joystick"),
+                    )
+
+                    // Bottom-Right Corner: Single Collected Skill Slot right next to Tactile Boost Button
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 8.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                        Text(
-                            text = hud.killFeedText.orEmpty(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        SkillSlotHudButton(
+                            hud = hud,
+                            buttonSize = skillButtonSize,
+                            onTriggerSkill = { skill ->
+                                if (hapticsEnabled) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                onActivateSkill(skill)
+                            },
+                        )
+                        BoostPadButton(
+                            buttonSize = boostButtonSize,
+                            isBoosting = hud.isBoosting,
+                            energyFraction = hud.boostFraction,
+                            onBoostHeld = { held ->
+                                if (held && hapticsEnabled) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                onBoostHeld(held)
+                            },
                         )
                     }
-                }
-            }
-
-            // Top-Right: Tactical Radar Minimap & Pause
-            Row(
-                modifier = Modifier.align(Alignment.TopEnd),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xBF080D19),
-                    border = BorderStroke(1.25.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)),
-                ) {
-                    Canvas(modifier = Modifier.size(minimapSize).padding(6.dp)) {
-                        val r = size.minDimension / 2f
-                        val c = Offset(size.width / 2f, size.height / 2f)
-                        drawCircle(color = Color(0x3800D4FF), radius = r, center = c, style = Stroke(width = 1.5f))
-                        drawCircle(color = Color(0x2200D4FF), radius = r * 0.55f, center = c, style = Stroke(width = 1f))
-                        drawLine(color = Color(0x2200D4FF), start = Offset(c.x - r, c.y), end = Offset(c.x + r, c.y), strokeWidth = 1f)
-                        drawLine(color = Color(0x2200D4FF), start = Offset(c.x, c.y - r), end = Offset(c.x, c.y + r), strokeWidth = 1f)
-                        for (dot in hud.minimapDots) {
-                            val px = c.x + dot.normX * (r - 3f)
-                            val pz = c.y + dot.normZ * (r - 3f)
-                            if (dot.isPlayer) {
-                                drawCircle(
-                                    color = Color(0x4400E5A3),
-                                    radius = 8f,
-                                    center = Offset(px, pz),
-                                )
-                            }
-                            drawCircle(
-                                color = Color(dot.colorArgb),
-                                radius = if (dot.isPlayer) 4.6f else if (dot.isRareFood) 3.2f else 2.5f,
-                                center = Offset(px, pz),
-                            )
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = onTogglePause,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xBF080D19))
-                        .border(1.dp, Color(0xFF283856), CircleShape)
-                        .testTag("pause_button"),
-                ) {
-                    Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-
-            // Controls Layer (when alive & unpaused)
-            if (!isPaused && hud.matchResult == null) {
-                // Generous Left/Bottom Virtual Joystick Steer Zone
-                VirtualJoystick(
-                    floating = floatingJoystick,
-                    onDirectionAngle = onSteerAngle,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth(0.58f)
-                        .fillMaxHeight(0.68f)
-                        .testTag("virtual_joystick"),
-                )
-
-                // Right Tactile Boost Button
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 14.dp),
-                ) {
-                    BoostPadButton(
-                        buttonSize = boostButtonSize,
-                        isBoosting = hud.isBoosting,
-                        energyFraction = hud.boostFraction,
-                        onBoostHeld = { held ->
-                            if (held && hapticsEnabled) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
-                            onBoostHeld(held)
-                        },
-                    )
                 }
             }
         }
 
         // Pause Overlay
         if (isPaused && hud.matchResult == null) {
+            val pauseBackdropSource = remember { MutableInteractionSource() }
             Box(
-                modifier = Modifier.fillMaxSize().background(Color(0xCC070B14)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC070B14))
+                    .clickable(interactionSource = pauseBackdropSource, indication = null) {}
+                    .safeDrawingPadding(),
                 contentAlignment = Alignment.Center,
             ) {
                 Card(
-                    modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(24.dp),
+                    modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth().padding(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text("GAME PAUSED", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
                         Text(mode.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         Button(
                             onClick = onTogglePause,
                             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("resume_button"),
@@ -480,71 +444,746 @@ fun GameplayScreen(
             }
         }
 
-        // Game Over / Victory Summary Modal
+        // Compact Landscape Game Over / Victory Summary Modal (always fits without scrolling)
         val result = hud.matchResult
         if (result != null) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(Color(0xD8070B14)),
+            val gameOverBackdropSource = remember { MutableInteractionSource() }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xD4070B14))
+                    .clickable(interactionSource = gameOverBackdropSource, indication = null) {}
+                    .safeDrawingPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val useSingleRowStats = maxWidth >= 460.dp
                 Card(
-                    modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.widthIn(max = 580.dp).fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xF0101829)),
                     border = BorderStroke(
                         2.dp,
                         if (result.victory) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                     ),
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.EmojiEvents,
-                            contentDescription = null,
-                            tint = if (result.victory) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(46.dp),
-                        )
-                        Text(
-                            text = if (result.victory) "ARENA VICTORY!" else "MATCH OVER",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = if (result.victory) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
-                        )
-                        Text(
-                            text = result.reason,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SummaryStat("SCORE", "${result.finalScore}", Modifier.weight(1f))
-                            SummaryStat("RANK", "#${result.finalRank}/${result.totalContenders}", Modifier.weight(1f))
-                            SummaryStat("MAX LEN", "${result.maxLength}", Modifier.weight(1f))
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SummaryStat("TIME", "${result.survivalSeconds}s", Modifier.weight(1f))
-                            SummaryStat("KILLS", "${result.kills}", Modifier.weight(1f))
-                            SummaryStat("COINS", "+${result.coinsEarned}", Modifier.weight(1f))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = onRestart,
-                            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("play_again_button"),
+                        // Top Compact Banner: Crest + Verdict on Left, Rank + Earned Coins Pills on Right
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (mode.isMultiplayer) "BACK TO LOBBY" else "PLAY AGAIN", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (result.victory) {
+                                    BossCrownIcon(modifier = Modifier.size(34.dp))
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.EmojiEvents,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(32.dp),
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = if (result.victory) "ARENA VICTORY!" else "MATCH OVER",
+                                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = if (result.victory) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = result.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    GoldCoinEmblem(modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = "+${result.coinsEarned}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                }
+                            }
                         }
-                        OutlinedButton(
-                            onClick = onExitToMenu,
-                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("game_over_menu_button"),
+
+                        // Compact Horizontal 1x6 Stats Strip (or 2x3 on very narrow screens)
+                        if (useSingleRowStats) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SummaryStat("SCORE", "${result.finalScore}", Modifier.weight(1f))
+                                SummaryStat("RANK", "#${result.finalRank}/${result.totalContenders}", Modifier.weight(1f))
+                                SummaryStat("LENGTH", "${result.maxLength}", Modifier.weight(1f))
+                                SummaryStat("TIME", "${result.survivalSeconds}s", Modifier.weight(1f))
+                                SummaryStat("KILLS", "${result.kills}", Modifier.weight(1f))
+                                SummaryStat("COINS", "+${result.coinsEarned}", Modifier.weight(1f))
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SummaryStat("SCORE", "${result.finalScore}", Modifier.weight(1f))
+                                    SummaryStat("RANK", "#${result.finalRank}/${result.totalContenders}", Modifier.weight(1f))
+                                    SummaryStat("LENGTH", "${result.maxLength}", Modifier.weight(1f))
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SummaryStat("TIME", "${result.survivalSeconds}s", Modifier.weight(1f))
+                                    SummaryStat("KILLS", "${result.kills}", Modifier.weight(1f))
+                                    SummaryStat("COINS", "+${result.coinsEarned}", Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        // Always-Visible Action Buttons Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(Icons.Filled.Home, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("MAIN MENU", style = MaterialTheme.typography.labelLarge)
+                            OutlinedButton(
+                                onClick = onExitToMenu,
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("game_over_menu_button"),
+                            ) {
+                                Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("MAIN MENU", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
+                            Button(
+                                onClick = onRestart,
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("play_again_button"),
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (mode.isMultiplayer) "LOBBY" else "PLAY AGAIN", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkillSlotHudButton(
+    hud: ArenaHudSnapshot,
+    buttonSize: Dp,
+    onTriggerSkill: (SkillType) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeSkill = SkillType.fromId(hud.activeSkillId)?.takeIf { hud.activeSkillRemainingSec > 0.05f }
+    val heldSkill = hud.heldSkill
+    val displaySkill = activeSkill ?: heldSkill
+    val accent = displaySkill?.let { Color(it.accentHex) } ?: Color(0xFF475569)
+    val canActivate = activeSkill == null && heldSkill != null && hud.skillCooldownRemainingSec <= 0.05f
+    val density = LocalDensity.current
+    val ringStroke = remember(density) { with(density) { 3.dp.toPx() } }
+
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .size(buttonSize)
+            .clip(CircleShape)
+            .background(
+                when {
+                    activeSkill != null -> accent.copy(alpha = 0.26f)
+                    canActivate -> Color(0x8C101B2E)
+                    heldSkill != null -> Color(0x780B1220)
+                    else -> Color(0x5C080D19)
+                }
+            )
+            .border(
+                width = if (activeSkill != null || canActivate) 1.5.dp else 0.9.dp,
+                color = when {
+                    activeSkill != null -> accent
+                    canActivate -> accent.copy(alpha = 0.85f)
+                    else -> Color(0x4D283856)
+                },
+                shape = CircleShape,
+            )
+            .clickable(enabled = canActivate) {
+                heldSkill?.let(onTriggerSkill)
+            }
+            .testTag("hud_skill_slot"),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (activeSkill != null) {
+            val frac = if (hud.activeSkillDurationSec > 0.05f) {
+                (hud.activeSkillRemainingSec / hud.activeSkillDurationSec).coerceIn(0f, 1f)
+            } else 0f
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawArc(
+                    color = accent,
+                    startAngle = -90f,
+                    sweepAngle = 360f * frac,
+                    useCenter = false,
+                    style = Stroke(width = ringStroke, cap = StrokeCap.Round),
+                )
+            }
+            val rem = ceil(hud.activeSkillRemainingSec.toDouble()).toInt().coerceAtLeast(1)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = skillIcon(activeSkill),
+                    contentDescription = activeSkill.displayName,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp),
+                )
+                Text(
+                    text = "${rem}s",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.ExtraBold),
+                    color = accent,
+                )
+            }
+        } else if (heldSkill != null) {
+            val onCooldown = hud.skillCooldownRemainingSec > 0.05f
+            val shortLabel = when (heldSkill) {
+                SkillType.SHIELD -> "SHIELD"
+                SkillType.GHOST -> "GHOST"
+                SkillType.SPEED -> "SURGE"
+                SkillType.MAGNET -> "MAGNET"
+                SkillType.FAT -> "FAT"
+                SkillType.HEALING -> "HEAL"
+                SkillType.MYSTERY -> "MYSTERY"
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = skillIcon(heldSkill),
+                    contentDescription = heldSkill.displayName,
+                    tint = if (onCooldown) Color(0xFF64748B) else accent,
+                    modifier = Modifier.size(22.dp),
+                )
+                Text(
+                    text = if (onCooldown) {
+                        "${ceil(hud.skillCooldownRemainingSec.toDouble()).toInt().coerceAtLeast(1)}s"
+                    } else {
+                        shortLabel
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.ExtraBold),
+                    color = if (onCooldown) Color.White else accent,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = Icons.Filled.Bolt,
+                    contentDescription = "Skill pickup slot empty",
+                    tint = Color(0x5594A3B8),
+                    modifier = Modifier.size(19.dp),
+                )
+                Text(
+                    text = "SKILL",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, letterSpacing = 0.6.sp),
+                    color = Color(0x6694A3B8),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeaderboardHudCard(
+    hud: ArenaHudSnapshot,
+    showAliveCounter: Boolean,
+    maxRows: Int = 4,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = Color(0x6E080D19),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.8.dp, Color(0x4D283856)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (showAliveCounter) "SURVIVORS" else "TOP ARENA",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (showAliveCounter) "${hud.aliveCount}/${hud.totalContenders}" else "#${hud.playerRank}/${hud.totalSnakes}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            hud.leaderboard.take(maxRows).forEachIndexed { idx, entry ->
+                val isBossEntry = entry.uid == "ai_boss"
+                val medalColor = when {
+                    isBossEntry -> Color(0xFFFF3A52)
+                    idx == 0 -> Color(0xFFFFC845)
+                    idx == 1 -> Color(0xFFCBD5E1)
+                    idx == 2 -> Color(0xFFE07A38)
+                    else -> Color(0xFF64748B)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(
+                            when {
+                                entry.isPlayer -> Color(0x2800E5A3)
+                                isBossEntry -> Color(0x26FF3A52)
+                                else -> Color.Transparent
+                            }
+                        )
+                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(medalColor)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "${idx + 1}. ${entry.name}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = if (entry.isPlayer || isBossEntry) FontWeight.Bold else FontWeight.Normal,
+                            color = when {
+                                entry.isPlayer -> MaterialTheme.colorScheme.primary
+                                isBossEntry -> Color(0xFFFFB74D)
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "${entry.score}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (entry.isPlayer) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScoreStatusHudPill(
+    hud: ArenaHudSnapshot,
+    showAliveCounter: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = Color(0x70080D19),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.8.dp, Color(0x4D283856)),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                modifier = Modifier.padding(
+                    horizontal = if (compact) 9.dp else 12.dp,
+                    vertical = 4.dp,
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 11.dp),
+            ) {
+                HudMetric("SCORE", "${hud.score}", MaterialTheme.colorScheme.primary)
+                HudMetric("LEN", "${hud.length}", MaterialTheme.colorScheme.secondary)
+                if (showAliveCounter) {
+                    HudMetric(
+                        label = "ALIVE",
+                        value = "${hud.aliveCount}/${hud.totalContenders}",
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GoldCoinEmblem(modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            "${hud.coinsCollected}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                }
+                val rem = hud.remainingSeconds
+                if (rem != null) {
+                    val m = rem / 60
+                    val s = rem % 60
+                    HudMetric(
+                        label = "TIME",
+                        value = String.format(java.util.Locale.US, "%d:%02d", m, s),
+                        color = if (rem <= 15) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            // Slim integrated boost energy gauge bar
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 90.dp, max = 140.dp)
+                    .fillMaxWidth(0.65f)
+                    .height(2.5.dp)
+                    .padding(horizontal = 6.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x661A2438)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(hud.boostFraction.coerceIn(0f, 1f))
+                        .background(
+                            if (hud.isBoosting) MaterialTheme.colorScheme.tertiary
+                            else MaterialTheme.colorScheme.primary
+                        ),
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+        }
+    }
+}
+
+@Composable
+private fun RadarMinimapSurface(
+    hud: ArenaHudSnapshot,
+    minimapSize: Dp,
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color(0x6E080D19),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+    ) {
+        Canvas(modifier = Modifier.size(minimapSize).padding(5.dp)) {
+            val r = size.minDimension / 2f
+            val c = Offset(size.width / 2f, size.height / 2f)
+            drawCircle(color = Color(0x3800D4FF), radius = r, center = c, style = Stroke(width = 1.5f))
+            drawCircle(color = Color(0x2200D4FF), radius = r * 0.55f, center = c, style = Stroke(width = 1f))
+            drawLine(color = Color(0x2200D4FF), start = Offset(c.x - r, c.y), end = Offset(c.x + r, c.y), strokeWidth = 1f)
+            drawLine(color = Color(0x2200D4FF), start = Offset(c.x, c.y - r), end = Offset(c.x, c.y + r), strokeWidth = 1f)
+            for (dot in hud.minimapDots) {
+                val px = c.x + dot.normX * (r - 3f)
+                val pz = c.y + dot.normZ * (r - 3f)
+                when {
+                    dot.isObstacle -> {
+                        val boxSize = 5.0f
+                        drawRect(
+                            color = Color(dot.colorArgb),
+                            topLeft = Offset(px - boxSize * 0.5f, pz - boxSize * 0.5f),
+                            size = Size(boxSize, boxSize),
+                        )
+                    }
+                    dot.isPlayer -> {
+                        drawCircle(
+                            color = Color(0x4400E5A3),
+                            radius = 7.5f,
+                            center = Offset(px, pz),
+                        )
+                        drawCircle(
+                            color = Color(dot.colorArgb),
+                            radius = 4.4f,
+                            center = Offset(px, pz),
+                        )
+                    }
+                    else -> {
+                        drawCircle(
+                            color = Color(dot.colorArgb),
+                            radius = if (dot.isRareFood) 3.0f else 2.3f,
+                            center = Offset(px, pz),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PauseHudButton(onTogglePause: () -> Unit) {
+    IconButton(
+        onClick = onTogglePause,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(Color(0x70080D19))
+            .border(0.8.dp, Color(0x4D283856), CircleShape)
+            .testTag("pause_button"),
+    ) {
+        Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun BossStatusHudPill(
+    hud: ArenaHudSnapshot,
+    modifier: Modifier = Modifier,
+) {
+    val bossName = hud.bossName ?: return
+    val pulseTransition = rememberInfiniteTransition(label = "boss_hud_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.40f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "boss_border_alpha",
+    )
+
+    val borderColor = if (hud.bossAlive) {
+        Color(0xFFFF3A52).copy(alpha = pulseAlpha)
+    } else {
+        Color(0xFF2ED573).copy(alpha = 0.45f)
+    }
+    val bgColor = if (hud.bossAlive) Color(0x66210A12) else Color(0x5E0A1D18)
+    val shortBossName = bossName.removePrefix("BOSS ").trim().ifEmpty { bossName }
+
+    Surface(
+        modifier = modifier.testTag("boss_status_pill"),
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(0.8.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            BossCrownIcon(
+                tint = if (hud.bossAlive) Color(0xFFFFD54F) else Color(0xFF2CFFBD),
+                jewelColor = if (hud.bossAlive) Color(0xFFFF3A52) else Color(0xFF00E5A3),
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = if (hud.bossAlive) {
+                    "BOSS $shortBossName • #${hud.bossRank}"
+                } else {
+                    "BOSS DEFEATED"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                color = if (hud.bossAlive) Color(0xFFFFD54F) else Color(0xFF2CFFBD),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun KillFeedBanner(killFeedText: String?) {
+    AnimatedVisibility(
+        visible = killFeedText != null,
+        enter = fadeIn() + scaleIn(initialScale = 0.90f),
+        exit = fadeOut(),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0x6B0B1322),
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)),
+        ) {
+            Text(
+                text = killFeedText.orEmpty(),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.tertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpectatorHudBar(
+    hud: ArenaHudSnapshot,
+    showRespawn: Boolean = false,
+    onRespawn: () -> Unit = {},
+    onCycleSpectator: (Int) -> Unit,
+    onLeaveSpectator: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.padding(bottom = 6.dp).testTag("spectator_hud_bar"),
+        color = Color(0xDC080D19),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Visibility,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "SPECTATING",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.Groups,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "${hud.aliveCount}/${hud.totalContenders} ALIVE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                IconButton(
+                    onClick = { onCycleSpectator(-1) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF13203A))
+                        .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f), CircleShape)
+                        .testTag("spectator_prev_button"),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = "Previous snake",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = hud.spectatedName?.takeIf { it.isNotBlank() } ?: "Survivor",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (hud.spectatedIsHuman) Color(0x33FF4057) else Color(0x3300D4FF),
+                        ) {
+                            Text(
+                                text = if (hud.spectatedIsHuman) "PLAYER" else "AI",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = if (hud.spectatedIsHuman) Color(0xFFFF6B7D) else MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "SCORE ${hud.spectatedScore} • LEN ${hud.spectatedLength}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+
+                IconButton(
+                    onClick = { onCycleSpectator(1) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF13203A))
+                        .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f), CircleShape)
+                        .testTag("spectator_next_button"),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Next snake",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                if (showRespawn) {
+                    Button(
+                        onClick = onRespawn,
+                        modifier = Modifier.height(48.dp).testTag("bt_respawn_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = Color(0xFF041411),
+                        ),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Respawn in same match", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("RESPAWN", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold))
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onLeaveSpectator,
+                    modifier = Modifier.height(48.dp).testTag("spectator_leave_button"),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Leave match", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("LEAVE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                 }
             }
         }
@@ -563,12 +1202,16 @@ private fun HudMetric(label: String, value: String, color: Color) {
 private fun SummaryStat(label: String, value: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = MaterialTheme.shapes.small,
+        color = Color(0xFF172238),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, Color(0xFF283856)),
     ) {
-        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(value, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(value, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }
 }
@@ -576,13 +1219,14 @@ private fun SummaryStat(label: String, value: String, modifier: Modifier = Modif
 @Composable
 private fun VirtualJoystick(
     floating: Boolean,
+    joystickRadiusDp: Dp = 48.dp,
     onDirectionAngle: (Float?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val maxRadius = remember(density) { with(density) { 48.dp.toPx() } }
+    val maxRadius = remember(density, joystickRadiusDp) { with(density) { joystickRadiusDp.toPx() } }
     val deadzone = remember(density) { with(density) { 2.5.dp.toPx() } }
-    val knobRadius = remember(density) { with(density) { 19.dp.toPx() } }
+    val knobRadius = remember(density, joystickRadiusDp) { with(density) { (joystickRadiusDp * 0.40f).toPx() } }
     val ringStroke = remember(density) { with(density) { 1.75.dp.toPx() } }
     val lineStroke = remember(density) { with(density) { 2.75.dp.toPx() } }
 
@@ -612,27 +1256,30 @@ private fun VirtualJoystick(
                     }
                     down.consume()
 
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            val raw = change.position - center
+                            val dist = Math3D.dist(raw.x, raw.y)
+                            knobOffset = if (dist > maxRadius) {
+                                Offset(raw.x / dist * maxRadius, raw.y / dist * maxRadius)
+                            } else {
+                                raw
+                            }
+                            if (dist > deadzone) {
+                                onDirectionAngle(Math3D.directionToAngle(raw.x, raw.y))
+                            }
                             change.consume()
-                            break
                         }
-                        val raw = change.position - center
-                        val dist = Math3D.dist(raw.x, raw.y)
-                        knobOffset = if (dist > maxRadius) {
-                            Offset(raw.x / dist * maxRadius, raw.y / dist * maxRadius)
-                        } else {
-                            raw
-                        }
-                        if (dist > deadzone) {
-                            onDirectionAngle(Math3D.directionToAngle(raw.x, raw.y))
-                        }
-                        change.consume()
+                    } finally {
+                        centerOffset = null
+                        knobOffset = Offset.Zero
                     }
-                    centerOffset = null
-                    knobOffset = Offset.Zero
                 }
             }
     ) {
@@ -723,16 +1370,24 @@ private fun BoostPadButton(
                 )
             )
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        onBoostHeld(true)
-                        try {
-                            tryAwaitRelease()
-                        } finally {
-                            onBoostHeld(false)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    onBoostHeld(true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            change.consume()
                         }
+                    } finally {
+                        onBoostHeld(false)
                     }
-                )
+                }
             }
             .testTag("boost_button"),
         contentAlignment = Alignment.Center,

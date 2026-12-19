@@ -32,22 +32,22 @@ enum class GameMode(
     MULTIPLAYER_BATTLE(
         id = "multiplayer_battle",
         title = "Online Match",
-        subtitle = "Real-time online arena against live players",
-        durationSeconds = 120,
+        subtitle = "20-snake online Battle Royale against live players",
+        durationSeconds = 180,
         isMultiplayer = true,
     ),
     PRIVATE_ROOM(
         id = "private_room",
         title = "Private Room",
-        subtitle = "Create or join a private arena with a room code",
-        durationSeconds = 120,
+        subtitle = "Create or join a private Battle Royale room with a code",
+        durationSeconds = 180,
         isMultiplayer = true,
     ),
     BLUETOOTH_MULTIPLAYER(
         id = "bluetooth_multiplayer",
         title = "Bluetooth Arena",
-        subtitle = "Offline nearby multiplayer over Bluetooth",
-        durationSeconds = 120,
+        subtitle = "Offline nearby multiplayer & Battle Royale over Bluetooth",
+        durationSeconds = 180,
         isMultiplayer = true,
     );
 
@@ -55,6 +55,13 @@ enum class GameMode(
         fun fromId(id: String): GameMode = entries.firstOrNull { it.id == id } ?: CLASSIC_SURVIVAL
     }
 }
+
+data class ArenaObstacle(
+    val x: Float,
+    val z: Float,
+    val radius: Float,
+    val height: Float,
+)
 
 enum class ArenaTheme(
     val id: String,
@@ -72,7 +79,7 @@ enum class ArenaTheme(
     CLASSIC_DARK(
         id = "classic_dark",
         displayName = "Classic Dark",
-        subtitle = "Obsidian slate tiles with crisp cyan boundary",
+        subtitle = "Obsidian slate tiles with cyber floor pads",
         floorPrimaryRgb = floatArrayOf(0.08f, 0.11f, 0.16f),
         floorSecondaryRgb = floatArrayOf(0.11f, 0.15f, 0.22f),
         gridLineRgb = floatArrayOf(0.18f, 0.28f, 0.42f),
@@ -85,7 +92,7 @@ enum class ArenaTheme(
     NEON(
         id = "neon",
         displayName = "Neon Cyber",
-        subtitle = "Electric synthgrid with glowing magenta pylons",
+        subtitle = "Electric synthgrid with glowing circuit pads",
         floorPrimaryRgb = floatArrayOf(0.05f, 0.04f, 0.12f),
         floorSecondaryRgb = floatArrayOf(0.08f, 0.06f, 0.19f),
         gridLineRgb = floatArrayOf(0.0f, 0.85f, 1.0f),
@@ -98,7 +105,7 @@ enum class ArenaTheme(
     JUNGLE(
         id = "jungle",
         displayName = "Jungle Ruins",
-        subtitle = "Mossy temple stone, ferns, and golden sunlight",
+        subtitle = "Mossy temple stone, boulders & canopy light",
         floorPrimaryRgb = floatArrayOf(0.09f, 0.20f, 0.12f),
         floorSecondaryRgb = floatArrayOf(0.13f, 0.25f, 0.15f),
         gridLineRgb = floatArrayOf(0.24f, 0.42f, 0.22f),
@@ -111,7 +118,7 @@ enum class ArenaTheme(
     GOLDEN(
         id = "golden",
         displayName = "Golden Palace",
-        subtitle = "Royal marble & brushed gold championship floor",
+        subtitle = "Royal marble, gilded floor dais & sun crests",
         floorPrimaryRgb = floatArrayOf(0.16f, 0.13f, 0.09f),
         floorSecondaryRgb = floatArrayOf(0.22f, 0.18f, 0.11f),
         gridLineRgb = floatArrayOf(0.85f, 0.68f, 0.24f),
@@ -124,7 +131,7 @@ enum class ArenaTheme(
     SPACE(
         id = "space",
         displayName = "Cosmic Void",
-        subtitle = "Deep starfield platform with nebula crystals",
+        subtitle = "Deep starfield expanse under astral glow",
         floorPrimaryRgb = floatArrayOf(0.06f, 0.07f, 0.15f),
         floorSecondaryRgb = floatArrayOf(0.10f, 0.09f, 0.22f),
         gridLineRgb = floatArrayOf(0.55f, 0.38f, 0.96f),
@@ -133,10 +140,199 @@ enum class ArenaTheme(
         ambientRgb = floatArrayOf(0.32f, 0.30f, 0.48f),
         lightRgb = floatArrayOf(0.90f, 0.88f, 1.0f),
         accentHex = 0xFFA855F7,
+    ),
+    ARCTIC(
+        id = "arctic",
+        displayName = "Frostbite Citadel",
+        subtitle = "Crystal glacier tiles with crisp arctic light",
+        floorPrimaryRgb = floatArrayOf(0.07f, 0.14f, 0.22f),
+        floorSecondaryRgb = floatArrayOf(0.11f, 0.20f, 0.30f),
+        gridLineRgb = floatArrayOf(0.42f, 0.86f, 1.00f),
+        borderGlowRgb = floatArrayOf(0.35f, 0.92f, 1.00f),
+        bgClearRgb = floatArrayOf(0.03f, 0.08f, 0.14f),
+        ambientRgb = floatArrayOf(0.38f, 0.46f, 0.56f),
+        lightRgb = floatArrayOf(0.92f, 0.98f, 1.0f),
+        accentHex = 0xFF38BDF8,
     );
+
+    // All stages are kept completely clear of poles, deadly circular rings, and ground obstacles
+    fun obstaclesForRadius(arenaRadius: Float): List<ArenaObstacle> = emptyList()
 
     companion object {
         fun fromId(id: String): ArenaTheme = entries.firstOrNull { it.id == id } ?: CLASSIC_DARK
+    }
+}
+
+enum class SkillType(
+    val id: String,
+    val displayName: String,
+    val shortLabel: String,
+    val description: String,
+    val unlockCost: Int,
+    val accentHex: Long,
+    val accentRgb: FloatArray,
+) {
+    MAGNET(
+        id = "magnet",
+        displayName = "Vacuum Magnet",
+        shortLabel = "Magnet",
+        description = "Pulls nearby food, coins, and orbs directly to your fangs.",
+        unlockCost = 100,
+        accentHex = 0xFFFFC845,
+        accentRgb = floatArrayOf(1.00f, 0.78f, 0.24f),
+    ),
+    GHOST(
+        id = "ghost",
+        displayName = "Phase Ghost",
+        shortLabel = "Ghost",
+        description = "Turn spectral and glide harmlessly right through rival snakes.",
+        unlockCost = 160,
+        accentHex = 0xFF38BDF8,
+        accentRgb = floatArrayOf(0.24f, 0.78f, 1.00f),
+    ),
+    SHIELD(
+        id = "shield",
+        displayName = "Aegis Shield",
+        shortLabel = "Shield",
+        description = "Projects an energy barrier that absorbs 1 fatal impact.",
+        unlockCost = 140,
+        accentHex = 0xFF00E5A3,
+        accentRgb = floatArrayOf(0.05f, 0.94f, 0.66f),
+    ),
+    FAT(
+        id = "fat",
+        displayName = "Titan Swell",
+        shortLabel = "Titan",
+        description = "Expands body width and bite reach to block and dominate paths.",
+        unlockCost = 120,
+        accentHex = 0xFFFF6B35,
+        accentRgb = floatArrayOf(1.00f, 0.44f, 0.18f),
+    ),
+    SPEED(
+        id = "speed",
+        displayName = "Hyper Surge",
+        shortLabel = "Surge",
+        description = "Triggers turbo sprint velocity without draining your length.",
+        unlockCost = 110,
+        accentHex = 0xFFD946EF,
+        accentRgb = floatArrayOf(0.92f, 0.28f, 0.96f),
+    ),
+    HEALING(
+        id = "healing",
+        displayName = "Vital Heal",
+        shortLabel = "Heal",
+        description = "Restores energy, boosts length, and grants brief regeneration.",
+        unlockCost = 130,
+        accentHex = 0xFF4ADE80,
+        accentRgb = floatArrayOf(0.28f, 0.90f, 0.48f),
+    ),
+    MYSTERY(
+        id = "mystery",
+        displayName = "Mystery Box",
+        shortLabel = "Mystery",
+        description = "Pickup grants one random active skill immediately into your slot.",
+        unlockCost = 0,
+        accentHex = 0xFFFDE047,
+        accentRgb = floatArrayOf(1.00f, 0.88f, 0.26f),
+    );
+
+    val isGrantable: Boolean
+        get() = this != MYSTERY
+
+    companion object {
+        fun fromId(id: String): SkillType? = entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+    }
+}
+
+data class SkillLevelStats(
+    val level: Int,
+    val durationSec: Float,
+    val cooldownSec: Float,
+    val powerMultiplier: Float,
+    val powerMetricLabel: String,
+    val powerValueText: String,
+)
+
+object SkillCatalog {
+    const val MAX_LEVEL = 5
+
+    val equippableSkills: List<SkillType>
+        get() = SkillType.entries.filter { it.isGrantable }
+
+    fun statsFor(skill: SkillType, level: Int): SkillLevelStats {
+        val lvl = level.coerceIn(1, MAX_LEVEL)
+        val duration = when (skill) {
+            SkillType.MAGNET -> 4.5f + (lvl - 1) * 1.1f
+            SkillType.GHOST -> 2.8f + (lvl - 1) * 0.75f
+            SkillType.SHIELD -> 5.0f + (lvl - 1) * 1.25f
+            SkillType.FAT -> 4.2f + (lvl - 1) * 1.0f
+            SkillType.SPEED -> 3.4f + (lvl - 1) * 0.85f
+            SkillType.HEALING -> 4.0f + (lvl - 1) * 0.9f
+            SkillType.MYSTERY -> 0f
+        }
+        val cooldown = when (skill) {
+            SkillType.MAGNET -> 16f - (lvl - 1) * 1.2f
+            SkillType.GHOST -> 22f - (lvl - 1) * 1.5f
+            SkillType.SHIELD -> 21f - (lvl - 1) * 1.5f
+            SkillType.FAT -> 18f - (lvl - 1) * 1.2f
+            SkillType.SPEED -> 15f - (lvl - 1) * 1.1f
+            SkillType.HEALING -> 18f - (lvl - 1) * 1.2f
+            SkillType.MYSTERY -> 0f
+        }
+        val mult = when (skill) {
+            SkillType.MAGNET -> 6.5f + (lvl - 1) * 2.2f
+            SkillType.GHOST -> 1.05f + (lvl - 1) * 0.05f
+            SkillType.SHIELD -> 1.0f + (lvl - 1) * 0.15f
+            SkillType.FAT -> 1.38f + (lvl - 1) * 0.10f
+            SkillType.SPEED -> 1.28f + (lvl - 1) * 0.06f
+            SkillType.HEALING -> 3.0f + (lvl - 1) * 0.9f
+            SkillType.MYSTERY -> 1f
+        }
+        val (label, valueText) = when (skill) {
+            SkillType.MAGNET -> "Pull Range" to "${String.format(java.util.Locale.US, "%.1f", mult)}m"
+            SkillType.GHOST -> "Phase Glide" to "+${((mult - 1f) * 100f).toInt()}% Spd"
+            SkillType.SHIELD -> "Repel Force" to "${(mult * 100f).toInt()}%"
+            SkillType.FAT -> "Body Scale" to "${String.format(java.util.Locale.US, "%.2f", mult)}x"
+            SkillType.SPEED -> "Surge Speed" to "+${((mult - 1f) * 100f).toInt()}%"
+            SkillType.HEALING -> "Mass Restore" to "+${String.format(java.util.Locale.US, "%.1f", mult)}x"
+            SkillType.MYSTERY -> "Random Skill" to "100%"
+        }
+        return SkillLevelStats(
+            level = lvl,
+            durationSec = duration,
+            cooldownSec = cooldown,
+            powerMultiplier = mult,
+            powerMetricLabel = label,
+            powerValueText = valueText,
+        )
+    }
+
+    fun upgradeCostCoins(skill: SkillType, currentLevel: Int): Int? {
+        if (currentLevel >= MAX_LEVEL) return null
+        if (currentLevel <= 0) return skill.unlockCost
+        return skill.unlockCost + currentLevel * 90
+    }
+
+    fun serializeLevels(levels: Map<SkillType, Int>): String =
+        levels.entries
+            .filter { it.value > 0 }
+            .sortedBy { it.key.ordinal }
+            .joinToString(",") { "${it.key.id}:${it.value.coerceIn(1, MAX_LEVEL)}" }
+
+    fun parseLevels(csv: String): Map<SkillType, Int> {
+        if (csv.isBlank()) return emptyMap()
+        val result = mutableMapOf<SkillType, Int>()
+        csv.split(',').forEach { entry ->
+            val parts = entry.split(':')
+            if (parts.size == 2) {
+                val skill = SkillType.fromId(parts[0].trim())
+                val lvl = parts[1].trim().toIntOrNull()
+                if (skill != null && lvl != null && lvl > 0) {
+                    result[skill] = lvl.coerceIn(1, MAX_LEVEL)
+                }
+            }
+        }
+        return result
     }
 }
 
@@ -198,7 +394,9 @@ data class SnakeSkin(
     val bellyRgb: FloatArray,
     val metallic: Float,
     val emissive: Float,
-    val patternType: Int, // 0=scales, 1=stripes, 2=neon pulse, 3=molten/cosmic
+    val patternType: Int, // 0=scales..9=galaxy, 10=zamo, 11=lishu, 12=zaman
+    val isLegendary: Boolean = false,
+    val outlineRgb: FloatArray? = null,
 )
 
 data class EyeStyle(
@@ -242,9 +440,24 @@ object CosmeticCatalog {
             bellyRgb = floatArrayOf(0.15f, 0.18f, 0.32f), metallic = 0.45f, emissive = 0.55f, patternType = 2,
         ),
         SnakeSkin(
+            id = "hyper_neon", name = "Hyper Neon", category = "Neon", costCoins = 180,
+            primaryRgb = floatArrayOf(0.12f, 1.00f, 0.42f), secondaryRgb = floatArrayOf(0.72f, 0.16f, 1.00f),
+            bellyRgb = floatArrayOf(0.10f, 0.14f, 0.28f), metallic = 0.48f, emissive = 0.62f, patternType = 2,
+        ),
+        SnakeSkin(
             id = "arctic_chrome", name = "Arctic Chrome", category = "Metallic", costCoins = 220,
             primaryRgb = floatArrayOf(0.75f, 0.90f, 1.0f), secondaryRgb = floatArrayOf(0.32f, 0.58f, 0.85f),
             bellyRgb = floatArrayOf(0.92f, 0.97f, 1.0f), metallic = 0.92f, emissive = 0.12f, patternType = 0,
+        ),
+        SnakeSkin(
+            id = "inferno_blaze", name = "Inferno Blaze", category = "Fire", costCoins = 260,
+            primaryRgb = floatArrayOf(1.00f, 0.28f, 0.04f), secondaryRgb = floatArrayOf(1.00f, 0.84f, 0.16f),
+            bellyRgb = floatArrayOf(0.24f, 0.06f, 0.04f), metallic = 0.42f, emissive = 0.68f, patternType = 4,
+        ),
+        SnakeSkin(
+            id = "glacier_frost", name = "Glacier Frost", category = "Ice", costCoins = 280,
+            primaryRgb = floatArrayOf(0.38f, 0.88f, 1.00f), secondaryRgb = floatArrayOf(0.88f, 0.97f, 1.00f),
+            bellyRgb = floatArrayOf(0.16f, 0.36f, 0.68f), metallic = 0.88f, emissive = 0.32f, patternType = 5,
         ),
         SnakeSkin(
             id = "molten_magma", name = "Molten Magma", category = "Metallic", costCoins = 300,
@@ -252,14 +465,52 @@ object CosmeticCatalog {
             bellyRgb = floatArrayOf(1.0f, 0.65f, 0.15f), metallic = 0.55f, emissive = 0.62f, patternType = 3,
         ),
         SnakeSkin(
+            id = "eclipse_shadow", name = "Shadow Eclipse", category = "Shadow", costCoins = 340,
+            primaryRgb = floatArrayOf(0.09f, 0.09f, 0.14f), secondaryRgb = floatArrayOf(0.58f, 0.12f, 0.92f),
+            bellyRgb = floatArrayOf(0.20f, 0.14f, 0.32f), metallic = 0.72f, emissive = 0.34f, patternType = 6,
+        ),
+        SnakeSkin(
+            id = "storm_volt", name = "Lightning Volt", category = "Lightning", costCoins = 380,
+            primaryRgb = floatArrayOf(0.10f, 0.22f, 0.56f), secondaryRgb = floatArrayOf(0.55f, 0.95f, 1.00f),
+            bellyRgb = floatArrayOf(0.06f, 0.10f, 0.24f), metallic = 0.66f, emissive = 0.66f, patternType = 7,
+        ),
+        SnakeSkin(
+            id = "venom_toxic", name = "Toxic Acid", category = "Toxic", costCoins = 420,
+            primaryRgb = floatArrayOf(0.14f, 0.20f, 0.12f), secondaryRgb = floatArrayOf(0.60f, 1.00f, 0.08f),
+            bellyRgb = floatArrayOf(0.32f, 0.88f, 0.18f), metallic = 0.48f, emissive = 0.58f, patternType = 8,
+        ),
+        SnakeSkin(
             id = "royal_gold", name = "Imperial Gold", category = "Golden", costCoins = 450,
             primaryRgb = floatArrayOf(1.0f, 0.80f, 0.22f), secondaryRgb = floatArrayOf(0.68f, 0.44f, 0.08f),
             bellyRgb = floatArrayOf(1.0f, 0.94f, 0.68f), metallic = 0.96f, emissive = 0.18f, patternType = 1,
         ),
         SnakeSkin(
+            id = "astral_galaxy", name = "Astral Galaxy", category = "Galaxy", costCoins = 550,
+            primaryRgb = floatArrayOf(0.14f, 0.08f, 0.34f), secondaryRgb = floatArrayOf(0.95f, 0.36f, 0.92f),
+            bellyRgb = floatArrayOf(0.28f, 0.82f, 1.00f), metallic = 0.74f, emissive = 0.62f, patternType = 9,
+        ),
+        SnakeSkin(
             id = "void_nebula", name = "Void Nebula", category = "Neon", costCoins = 600,
             primaryRgb = floatArrayOf(0.58f, 0.22f, 0.98f), secondaryRgb = floatArrayOf(0.05f, 0.92f, 0.82f),
             bellyRgb = floatArrayOf(0.12f, 0.08f, 0.25f), metallic = 0.65f, emissive = 0.58f, patternType = 3,
+        ),
+        SnakeSkin(
+            id = "zamo", name = "Zamo", category = "Ultimate Legendary", costCoins = 900,
+            primaryRgb = floatArrayOf(0.09f, 0.06f, 0.24f), secondaryRgb = floatArrayOf(1.00f, 0.80f, 0.24f),
+            bellyRgb = floatArrayOf(0.14f, 0.86f, 0.98f), metallic = 0.92f, emissive = 0.68f, patternType = 10,
+            isLegendary = true, outlineRgb = floatArrayOf(1.00f, 0.82f, 0.28f),
+        ),
+        SnakeSkin(
+            id = "lishu", name = "Lishu", category = "Ultimate Legendary", costCoins = 1150,
+            primaryRgb = floatArrayOf(0.06f, 0.07f, 0.06f), secondaryRgb = floatArrayOf(0.46f, 1.00f, 0.36f),
+            bellyRgb = floatArrayOf(0.14f, 0.24f, 0.14f), metallic = 0.78f, emissive = 0.68f, patternType = 11,
+            isLegendary = true, outlineRgb = floatArrayOf(0.46f, 1.00f, 0.36f),
+        ),
+        SnakeSkin(
+            id = "zaman", name = "Zaman", category = "Ultimate Legendary", costCoins = 1400,
+            primaryRgb = floatArrayOf(0.08f, 0.05f, 0.05f), secondaryRgb = floatArrayOf(0.98f, 0.16f, 0.06f),
+            bellyRgb = floatArrayOf(1.00f, 0.54f, 0.08f), metallic = 0.84f, emissive = 0.72f, patternType = 12,
+            isLegendary = true, outlineRgb = floatArrayOf(1.00f, 0.20f, 0.06f),
         ),
     )
 
@@ -285,8 +536,35 @@ object CosmeticCatalog {
         TrailStyle("plasma_magenta", "Plasma Nova", 240, floatArrayOf(1.0f, 0.18f, 0.75f)),
     )
 
+    fun isLegendarySkin(skin: SnakeSkin): Boolean =
+        skin.isLegendary || skin.category.contains("Legendary", ignoreCase = true)
+
+    val legendarySkins: List<SnakeSkin>
+        get() = skins.filter(::isLegendarySkin)
+
+    fun eligibleBossSkins(allSkins: List<SnakeSkin> = skins): List<SnakeSkin> =
+        allSkins.filter(::isLegendarySkin)
+
     fun skinById(id: String): SnakeSkin = skins.firstOrNull { it.id == id } ?: skins.first()
     fun eyeById(id: String): EyeStyle = eyes.firstOrNull { it.id == id } ?: eyes.first()
     fun accessoryById(id: String): HeadAccessory = accessories.firstOrNull { it.id == id } ?: accessories.first()
     fun trailById(id: String): TrailStyle = trails.firstOrNull { it.id == id } ?: trails.first()
+}
+
+data class AvatarOption(
+    val id: String,
+    val label: String,
+    val accentHex: Long,
+)
+
+object AvatarCatalog {
+    val avatars = listOf(
+        AvatarOption(id = "viper", label = "Viper", accentHex = 0xFF00E5A3),
+        AvatarOption(id = "cyber", label = "Cyber", accentHex = 0xFF00D4FF),
+        AvatarOption(id = "zaman", label = "Zaman", accentHex = 0xFFFF3A1E),
+        AvatarOption(id = "zamo", label = "Zamo", accentHex = 0xFFFFCC3D),
+        AvatarOption(id = "lishu", label = "Lishu", accentHex = 0xFF7BFF5C),
+    )
+
+    fun byId(id: String): AvatarOption = avatars.firstOrNull { it.id == id } ?: avatars.first()
 }

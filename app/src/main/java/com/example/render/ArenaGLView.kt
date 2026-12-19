@@ -22,6 +22,7 @@ private class SafeEs2ConfigChooser : GLSurfaceView.EGLConfigChooser {
         val candidates = listOf(
             intArrayOf(
                 EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
                 EGL10.EGL_RED_SIZE, 8,
                 EGL10.EGL_GREEN_SIZE, 8,
                 EGL10.EGL_BLUE_SIZE, 8,
@@ -31,10 +32,16 @@ private class SafeEs2ConfigChooser : GLSurfaceView.EGLConfigChooser {
             ),
             intArrayOf(
                 EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
                 EGL10.EGL_RED_SIZE, 5,
                 EGL10.EGL_GREEN_SIZE, 6,
                 EGL10.EGL_BLUE_SIZE, 5,
                 EGL10.EGL_DEPTH_SIZE, 16,
+                EGL10.EGL_NONE
+            ),
+            intArrayOf(
+                EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
                 EGL10.EGL_NONE
             ),
             intArrayOf(
@@ -44,16 +51,31 @@ private class SafeEs2ConfigChooser : GLSurfaceView.EGLConfigChooser {
         )
 
         val numConfig = IntArray(1)
-        val configs = arrayOfNulls<EGLConfig>(1)
+        val configs = arrayOfNulls<EGLConfig>(32)
         for (spec in candidates) {
-            if (egl.eglChooseConfig(display, spec, configs, 1, numConfig) && numConfig[0] > 0) {
-                configs[0]?.let { return it }
+            if (egl.eglChooseConfig(display, spec, configs, configs.size, numConfig) && numConfig[0] > 0) {
+                var best: EGLConfig? = null
+                var bestDepth = -1
+                val count = minOf(numConfig[0], configs.size)
+                for (i in 0 until count) {
+                    val cfg = configs[i] ?: continue
+                    val renderable = getAttrib(egl, display, cfg, EGL10.EGL_RENDERABLE_TYPE)
+                    if ((renderable and EGL_OPENGL_ES2_BIT) == 0) continue
+                    val depth = getAttrib(egl, display, cfg, EGL10.EGL_DEPTH_SIZE)
+                    if (best == null || depth > bestDepth) {
+                        best = cfg
+                        bestDepth = depth
+                    }
+                }
+                if (best != null) return best
             }
         }
-        // Final fallback: pick first available EGL config on display
-        val allConfigs = arrayOfNulls<EGLConfig>(1)
-        egl.eglGetConfigs(display, allConfigs, 1, numConfig)
-        return allConfigs[0] ?: throw IllegalStateException("No EGL configs available on device")
+        throw IllegalStateException("No OpenGL ES 2.0 compatible EGL configs available on device")
+    }
+
+    private fun getAttrib(egl: EGL10, display: EGLDisplay, config: EGLConfig, attrib: Int): Int {
+        val value = IntArray(1)
+        return if (egl.eglGetConfigAttrib(display, config, attrib, value)) value[0] else 0
     }
 
     companion object {
@@ -63,7 +85,8 @@ private class SafeEs2ConfigChooser : GLSurfaceView.EGLConfigChooser {
 
 private class OrbitGLSurfaceView(
     context: Context,
-    private val arenaRenderer: ArenaGLRenderer,
+    private val viewRenderer: ArenaGLRenderer,
+    private val sharedConfig: ArenaGLRenderer,
 ) : GLSurfaceView(context) {
     @Volatile var touchOrbitEnabled: Boolean = false
     private var prevX = 0f
@@ -75,8 +98,8 @@ private class OrbitGLSurfaceView(
         try {
             setEGLContextClientVersion(2)
             setEGLConfigChooser(SafeEs2ConfigChooser())
-            preserveEGLContextOnPause = true
-            setRenderer(arenaRenderer)
+            preserveEGLContextOnPause = false
+            setRenderer(viewRenderer)
             renderMode = RENDERMODE_CONTINUOUSLY
             glInitialized = true
         } catch (t: Throwable) {
@@ -97,12 +120,19 @@ private class OrbitGLSurfaceView(
                 val dy = event.y - prevY
                 prevX = event.x
                 prevY = event.y
-                arenaRenderer.previewYawDeg += dx * 0.45f
-                arenaRenderer.previewPitchDeg = (arenaRenderer.previewPitchDeg + dy * 0.30f).coerceIn(10f, 62f)
+                sharedConfig.previewYawDeg += dx * 0.45f
+                sharedConfig.previewPitchDeg = (sharedConfig.previewPitchDeg + dy * 0.30f).coerceIn(10f, 62f)
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    fun releaseGlResources() {
+        viewRenderer.activeForRendering = false
+        if (!glInitialized) return
+        runCatching { onPause() }
+        runCatching { queueEvent { viewRenderer.release() } }
     }
 }
 
@@ -115,25 +145,44 @@ fun ArenaGLView(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val glView = remember(renderer) {
-        OrbitGLSurfaceView(context, renderer)
+    // Each GLSurfaceView gets an isolated renderer with its own GL program/VBO handles
+    // while reading shared configuration and ArenaSimulation state from the ViewModel renderer.
+    val viewRenderer = remember(renderer) {
+        ArenaGLRenderer(
+            simulation = renderer.simulation,
+            sharedConfig = renderer,
+        )
     }
 
-    DisposableEffect(lifecycleOwner, glView) {
+    val glView = remember(viewRenderer, context) {
+        OrbitGLSurfaceView(
+            context = context,
+            viewRenderer = viewRenderer,
+            sharedConfig = renderer,
+        )
+    }
+
+    DisposableEffect(lifecycleOwner, glView, viewRenderer) {
+        viewRenderer.activeForRendering = true
         val observer = LifecycleEventObserver { _, event ->
             if (!glView.glInitialized) return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_RESUME -> runCatching { glView.onResume() }
-                Lifecycle.Event.ON_PAUSE -> runCatching { glView.onPause() }
+                Lifecycle.Event.ON_RESUME -> {
+                    viewRenderer.activeForRendering = true
+                    runCatching { glView.onResume() }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewRenderer.activeForRendering = false
+                    runCatching { glView.onPause() }
+                }
+                Lifecycle.Event.ON_DESTROY -> glView.releaseGlResources()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (glView.glInitialized) {
-                runCatching { glView.onPause() }
-            }
+            glView.releaseGlResources()
         }
     }
 

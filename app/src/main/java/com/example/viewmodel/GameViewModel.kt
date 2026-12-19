@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.SoundEngine
+import com.example.data.BluetoothController
 import com.example.data.BluetoothLobbyState
 import com.example.data.BluetoothMultiplayerManager
 import com.example.data.BtDeviceItem
@@ -12,6 +13,7 @@ import com.example.data.LocalPlayerRepository
 import com.example.data.MultiplayerRepository
 import com.example.data.PlayerRepository
 import com.example.data.SettingsRepository
+import com.example.data.SettingsStore
 import com.example.engine.ArenaHudSnapshot
 import com.example.engine.ArenaSimulation
 import com.example.engine.GameSoundCallbacks
@@ -24,6 +26,8 @@ import com.example.model.GraphicsQuality
 import com.example.model.LeaderboardEntry
 import com.example.model.MultiplayerRoom
 import com.example.model.RoomPlayer
+import com.example.model.SkillCatalog
+import com.example.model.SkillType
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.render.ArenaGLRenderer
@@ -46,11 +50,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class AppScreen {
     MAIN_MENU,
     PLAYING,
     SHOP,
+    SKILLS,
     MULTIPLAYER,
     PROFILE_LEADERBOARD,
     SETTINGS,
@@ -59,9 +65,19 @@ enum class AppScreen {
 @OptIn(ExperimentalCoroutinesApi::class)
 class GameViewModel(
     private val localPlayerRepository: LocalPlayerRepository,
-    private val bluetoothManager: BluetoothMultiplayerManager,
-    private val settingsRepository: SettingsRepository,
+    private val bluetoothManager: BluetoothController,
+    private val settingsRepository: SettingsStore,
 ) : ViewModel() {
+
+    constructor(
+        localPlayerRepository: LocalPlayerRepository,
+        bluetoothManager: BluetoothMultiplayerManager,
+        settingsRepository: SettingsRepository,
+    ) : this(
+        localPlayerRepository = localPlayerRepository,
+        bluetoothManager = bluetoothManager as BluetoothController,
+        settingsRepository = settingsRepository as SettingsStore,
+    )
 
     val simulation = ArenaSimulation()
     val renderer = ArenaGLRenderer(simulation)
@@ -115,6 +131,10 @@ class GameViewModel(
     val btDiscoveredDevices: StateFlow<List<BtDeviceItem>> = bluetoothManager.discoveredDevices
     val btIsScanning: StateFlow<Boolean> = bluetoothManager.isScanning
     val btIsConnecting: StateFlow<Boolean> = bluetoothManager.isConnecting
+    private val _btEnabledState = MutableStateFlow(bluetoothManager.isBluetoothEnabled())
+    val btEnabledState: StateFlow<Boolean> = _btEnabledState.asStateFlow()
+    private val _btHasPermissionsState = MutableStateFlow(bluetoothManager.hasRequiredPermissions())
+    val btHasPermissionsState: StateFlow<Boolean> = _btHasPermissionsState.asStateFlow()
 
     private val liveMusicVolumeOverride = MutableStateFlow<Float?>(null)
     private val liveSfxVolumeOverride = MutableStateFlow<Float?>(null)
@@ -216,13 +236,16 @@ class GameViewModel(
     private var hudPollingJob: Job? = null
     private var mpSyncJob: Job? = null
     private var btSyncJob: Job? = null
+    private var onlineCountdownJob: Job? = null
     private var musicPersistJob: Job? = null
     private var sfxPersistJob: Job? = null
     private var matchResultRecorded = false
     private var lastSyncedMemberCount = 0
     private var launchedMultiplayerMatchCode: String? = null
+    private var observedActiveRoomCode: String? = null
     private var launchedBluetoothMatch = false
     private var dailyRewardInFlight = false
+    private var shopActionInFlight = false
 
     init {
         simulation.soundCallbacks = object : GameSoundCallbacks {
@@ -230,10 +253,16 @@ class GameViewModel(
             override fun onCoinPickup() = soundEngine.playCoinPickup()
             override fun onElimination(isPlayer: Boolean) = soundEngine.playElimination(isPlayer)
             override fun onVictory() = soundEngine.playVictory()
+            override fun onBossIntro() = soundEngine.playBossIntro()
+            override fun onSkillPickedUp(skill: SkillType) = soundEngine.playSkillPickup(skill)
+            override fun onSkillActivated(skill: SkillType) = soundEngine.playSkillActivated(skill)
+            override fun onShieldBreak() = soundEngine.playShieldBreak()
         }
 
         viewModelScope.launch {
-            localPlayerRepository.ensureInitialized("ViperPlayer")
+            runCatching {
+                localPlayerRepository.ensureInitialized("ViperPlayer")
+            }
         }
 
         viewModelScope.launch {
@@ -241,12 +270,13 @@ class GameViewModel(
                 soundEngine.musicVolume = cfg.musicVolume
                 soundEngine.sfxVolume = cfg.sfxVolume
                 renderer.quality = cfg.graphicsQuality
+                simulation.playerSkillLevels = cfg.skillLevels
             }
         }
 
         viewModelScope.launch {
             profileState.collect { st ->
-                if (st is UiState.Success && st.data != null) {
+                if (st is UiState.Success && st.data != null && _currentScreen.value != AppScreen.SHOP) {
                     val p = st.data
                     renderer.previewSkinId = p.equippedSkin
                     renderer.previewEyeId = p.equippedEye
@@ -261,28 +291,62 @@ class GameViewModel(
             activeRoomState.collect { room ->
                 val uid = _onlineUserId.value
                 if (room == null || uid == null) {
+                    if (room == null &&
+                        observedActiveRoomCode != null &&
+                        observedActiveRoomCode == _activeRoomCode.value &&
+                        !_multiplayerBusy.value &&
+                        _currentScreen.value == AppScreen.MULTIPLAYER
+                    ) {
+                        _activeRoomCode.value = null
+                        _countdownSeconds.value = null
+                        _statusMessage.value = "Room was closed by host"
+                    }
+                    if (room == null) {
+                        observedActiveRoomCode = null
+                    }
                     launchedMultiplayerMatchCode = null
                     lastSyncedMemberCount = 0
                     return@collect
                 }
+                observedActiveRoomCode = room.roomCode
                 if (room.memberUids.size != lastSyncedMemberCount && uid in room.memberUids) {
                     lastSyncedMemberCount = room.memberUids.size
-                    onlineMultiplayerRepo?.syncPlayerMembership(room)
+                    withTimeoutOrNull(1400L) {
+                        onlineMultiplayerRepo?.syncPlayerMembership(room)
+                    }
                 }
                 when (room.status) {
+                    "waiting" -> {
+                        onlineCountdownJob?.cancel()
+                        onlineCountdownJob = null
+                        _countdownSeconds.value = null
+                        launchedMultiplayerMatchCode = null
+                    }
                     "countdown" -> {
-                        if (_countdownSeconds.value == null) {
+                        if (_countdownSeconds.value == null && onlineCountdownJob?.isActive != true) {
                             runMultiplayerCountdown(room)
                         }
                     }
                     "playing" -> {
+                        onlineCountdownJob?.cancel()
+                        onlineCountdownJob = null
                         _countdownSeconds.value = null
-                        if (launchedMultiplayerMatchCode != room.roomCode && _currentScreen.value == AppScreen.MULTIPLAYER) {
+                        val localPlayer = roomPlayersState.value.firstOrNull { it.userId == uid }
+                        val alreadyEliminated = localPlayer != null && !localPlayer.alive
+                        if (alreadyEliminated && _currentScreen.value == AppScreen.MULTIPLAYER) {
+                            _activeRoomCode.value = null
+                            _statusMessage.value = "You were already eliminated from that match"
+                        } else if (launchedMultiplayerMatchCode != room.roomCode &&
+                            _currentScreen.value == AppScreen.MULTIPLAYER &&
+                            !alreadyEliminated
+                        ) {
                             launchedMultiplayerMatchCode = room.roomCode
                             launchOnlineMultiplayerMatch(room, uid)
                         }
                     }
                     "finished" -> {
+                        onlineCountdownJob?.cancel()
+                        onlineCountdownJob = null
                         if (_currentScreen.value == AppScreen.PLAYING && _selectedMode.value != GameMode.BLUETOOTH_MULTIPLAYER && !simulation.matchEnded) {
                             simulation.forceFinishMultiplayer(room.winnerUid, room.winnerName)
                         }
@@ -325,6 +389,28 @@ class GameViewModel(
                             launchBluetoothMatch(bt)
                         } else if (_currentScreen.value == AppScreen.PLAYING && _selectedMode.value == GameMode.BLUETOOTH_MULTIPLAYER) {
                             simulation.syncRemotePlayers(bluetoothManager.localSessionUid(), bt.players)
+                            bluetoothManager.drainRespawnEvents().forEach { ev ->
+                                simulation.applyRemotePlayerRespawn(
+                                    uid = ev.uid,
+                                    x = ev.x,
+                                    z = ev.z,
+                                    angle = ev.angle,
+                                    score = ev.score,
+                                    length = ev.length,
+                                    kills = ev.kills,
+                                    mass = ev.mass,
+                                )
+                            }
+                            if (bt.isHost) {
+                                bluetoothManager.drainGuestPickupClaims().forEach { (id, epoch) ->
+                                    simulation.applyHostPickupClaim(id, epoch)
+                                }
+                            } else {
+                                simulation.syncRemoteBots(bt.syncedBots)
+                                if (bt.syncedPickups.isNotEmpty()) {
+                                    simulation.syncRemotePickups(bt.syncedPickups)
+                                }
+                            }
                         }
                     }
                     "finished" -> {
@@ -393,8 +479,16 @@ class GameViewModel(
         soundEngine.playButtonTap()
         _currentScreen.value = screen
         when (screen) {
-            AppScreen.SHOP -> renderer.sceneMode = RenderSceneMode.SHOP_PREVIEW
+            AppScreen.SHOP -> {
+                resetPreviewToEquipped()
+                renderer.sceneMode = RenderSceneMode.SHOP_PREVIEW
+            }
+            AppScreen.SKILLS -> {
+                resetPreviewToEquipped()
+                renderer.sceneMode = RenderSceneMode.SKILL_PREVIEW
+            }
             AppScreen.MAIN_MENU -> {
+                resetPreviewToEquipped()
                 renderer.sceneMode = RenderSceneMode.ARENA
                 if (!simulation.isShowcaseMode) {
                     simulation.startShowcase(_selectedArena.value)
@@ -403,6 +497,7 @@ class GameViewModel(
             }
             AppScreen.MULTIPLAYER -> {
                 renderer.sceneMode = RenderSceneMode.ARENA
+                refreshBluetoothStatus()
                 bluetoothManager.refreshPairedDevices()
             }
             AppScreen.PLAYING -> renderer.sceneMode = RenderSceneMode.ARENA
@@ -413,7 +508,9 @@ class GameViewModel(
     fun navigateToMenu() {
         soundEngine.playButtonTap()
         soundEngine.setBoostActive(false)
+        soundEngine.setBossWarningIntensity(0f)
         soundEngine.setMatchIntensity(false)
+        val wasPlaying = _currentScreen.value == AppScreen.PLAYING
         stopGameLoops()
         _isPaused.value = false
         simulation.isPaused = false
@@ -421,7 +518,10 @@ class GameViewModel(
         simulation.steerAngleInput = null
         if (_selectedMode.value == GameMode.BLUETOOTH_MULTIPLAYER) {
             bluetoothManager.resetToWaitingIfHost()
+        } else if (wasPlaying && _activeRoomCode.value != null) {
+            leaveActiveRoom()
         }
+        resetPreviewToEquipped()
         _currentScreen.value = AppScreen.MAIN_MENU
         renderer.sceneMode = RenderSceneMode.ARENA
         simulation.startShowcase(_selectedArena.value)
@@ -429,12 +529,23 @@ class GameViewModel(
     }
 
     fun startSinglePlayerGame() {
-        soundEngine.playMatchStart()
+        // Prevent double-tap from resetting a single-player match that just launched
+        if (_currentScreen.value == AppScreen.PLAYING && !simulation.matchEnded) return
         val mode = _selectedMode.value
         if (mode.isMultiplayer) {
             openScreen(AppScreen.MULTIPLAYER)
             return
         }
+        launchSinglePlayerMatch()
+    }
+
+    private fun launchSinglePlayerMatch() {
+        val mode = _selectedMode.value
+        if (mode.isMultiplayer) {
+            openScreen(AppScreen.MULTIPLAYER)
+            return
+        }
+        soundEngine.playMatchStart()
         val profile = (profileState.value as? UiState.Success)?.data ?: UserProfile(
             userId = "local_player",
             displayName = "ViperPlayer",
@@ -442,7 +553,12 @@ class GameViewModel(
         val cfg = settings.value
         matchResultRecorded = false
         _isPaused.value = false
+        simulation.isPaused = false
+        simulation.boostInputHeld = false
+        simulation.steerAngleInput = null
+        soundEngine.setBoostActive(false)
         soundEngine.setMatchIntensity(true)
+        simulation.playerSkillLevels = cfg.skillLevels
         renderer.sceneMode = RenderSceneMode.ARENA
         simulation.startMatch(
             mode = mode,
@@ -455,6 +571,7 @@ class GameViewModel(
             accessoryId = profile.equippedAccessory,
             trailId = profile.equippedTrail,
         )
+        _hudSnapshot.value = simulation.buildHudSnapshot()
         renderer.requestCameraSnap()
         _currentScreen.value = AppScreen.PLAYING
         startHudLoop(onlineRoomCode = null, isBluetooth = false)
@@ -473,6 +590,7 @@ class GameViewModel(
         _isPaused.value = false
         soundEngine.playMatchStart()
         soundEngine.setMatchIntensity(true)
+        simulation.playerSkillLevels = settings.value.skillLevels
         renderer.sceneMode = RenderSceneMode.ARENA
         simulation.startMatch(
             mode = mode,
@@ -485,7 +603,9 @@ class GameViewModel(
             accessoryId = profile.equippedAccessory,
             trailId = profile.equippedTrail,
             remotePlayers = roomPlayersState.value,
+            matchSeed = room.roomCode.hashCode().toLong(),
         )
+        _hudSnapshot.value = simulation.buildHudSnapshot()
         renderer.requestCameraSnap()
         _currentScreen.value = AppScreen.PLAYING
         startHudLoop(onlineRoomCode = room.roomCode, isBluetooth = false)
@@ -503,6 +623,7 @@ class GameViewModel(
         _isPaused.value = false
         soundEngine.playMatchStart()
         soundEngine.setMatchIntensity(true)
+        simulation.playerSkillLevels = settings.value.skillLevels
         renderer.sceneMode = RenderSceneMode.ARENA
         simulation.startMatch(
             mode = GameMode.BLUETOOTH_MULTIPLAYER,
@@ -516,7 +637,10 @@ class GameViewModel(
             trailId = profile.equippedTrail,
             remotePlayers = bt.players,
             fillWithBots = bt.fillWithBots,
+            spawnBotsLocally = bt.isHost,
+            btEndlessMode = bt.endlessMode,
         )
+        _hudSnapshot.value = simulation.buildHudSnapshot()
         renderer.requestCameraSnap()
         _currentScreen.value = AppScreen.PLAYING
         startHudLoop(onlineRoomCode = null, isBluetooth = true)
@@ -525,80 +649,190 @@ class GameViewModel(
     private fun startHudLoop(onlineRoomCode: String?, isBluetooth: Boolean) {
         stopGameLoops()
         hudPollingJob = viewModelScope.launch {
+            var settledMatchUi = false
+            var wasPaused = false
             while (isActive) {
+                val pausedNow = _isPaused.value
+                val endedNow = simulation.matchEnded && matchResultRecorded
+                if (pausedNow && wasPaused && !endedNow) {
+                    delay(120L)
+                    continue
+                }
+                if (endedNow && settledMatchUi) {
+                    delay(140L)
+                    continue
+                }
+                wasPaused = pausedNow
                 val snap = simulation.buildHudSnapshot()
                 _hudSnapshot.value = snap
-                soundEngine.setBoostActive(snap.isBoosting && !_isPaused.value && snap.matchResult == null)
+                soundEngine.setBoostActive(
+                    snap.isBoosting && snap.playerAlive && !snap.isSpectating && !pausedNow && snap.matchResult == null
+                )
+                val bossWarnIntensity = if (
+                    pausedNow || !snap.playerAlive || snap.isSpectating || snap.matchResult != null ||
+                    !snap.bossAlive || snap.nearestBossDist > 44f
+                ) {
+                    0f
+                } else {
+                    ((44f - snap.nearestBossDist) / 36f).coerceIn(0f, 1f)
+                }
+                soundEngine.setBossWarningIntensity(bossWarnIntensity)
                 val result = snap.matchResult
                 if (result != null && !matchResultRecorded) {
                     matchResultRecorded = true
+                    settledMatchUi = true
                     soundEngine.setBoostActive(false)
+                    soundEngine.setBossWarningIntensity(0f)
                     soundEngine.setMatchIntensity(false)
                     onMatchCompleted(result, onlineRoomCode, isBluetooth)
+                } else if (endedNow) {
+                    settledMatchUi = true
                 }
-                delay(33L)
+                delay(if (pausedNow || endedNow) 120L else 33L)
             }
         }
         if (onlineRoomCode != null) {
             mpSyncJob = viewModelScope.launch {
-                while (isActive && !simulation.matchEnded) {
+                val initialSnap = _hudSnapshot.value
+                withTimeoutOrNull(1400L) {
+                    onlineMultiplayerRepo?.resetPlayerForMatchStart(
+                        roomCode = onlineRoomCode,
+                        posX = initialSnap.playerPosX.toDouble(),
+                        posZ = initialSnap.playerPosZ.toDouble(),
+                        angle = initialSnap.playerAngle.toDouble(),
+                    )
+                }
+                while (isActive && !simulation.matchEnded && _hudSnapshot.value.playerAlive && !simulation.isSpectating) {
                     val snap = _hudSnapshot.value
+                    val baseTrail = (profileState.value as? UiState.Success)?.data?.equippedTrail ?: "standard_spark"
+                    withTimeoutOrNull(1400L) {
+                        onlineMultiplayerRepo?.updateLivePlayerState(
+                            roomCode = onlineRoomCode,
+                            posX = snap.playerPosX.toDouble(),
+                            posZ = snap.playerPosZ.toDouble(),
+                            angle = snap.playerAngle.toDouble(),
+                            length = snap.length,
+                            score = snap.score,
+                            kills = snap.kills,
+                            alive = snap.playerAlive,
+                            boosting = snap.isBoosting,
+                            trailId = baseTrail,
+                            activeSkill = snap.activeSkillId,
+                            pickupClaim = snap.lastPickupClaimToken,
+                        )
+                    }
+                    delay(85L)
+                }
+                // Send final elimination snapshot once so peers immediately see death
+                val finalSnap = simulation.buildHudSnapshot()
+                val baseTrail = (profileState.value as? UiState.Success)?.data?.equippedTrail ?: "standard_spark"
+                withTimeoutOrNull(1400L) {
                     onlineMultiplayerRepo?.updateLivePlayerState(
                         roomCode = onlineRoomCode,
-                        posX = snap.playerPosX.toDouble(),
-                        posZ = snap.playerPosZ.toDouble(),
-                        angle = snap.playerAngle.toDouble(),
-                        length = snap.length,
-                        score = snap.score,
-                        kills = snap.kills,
-                        alive = snap.playerAlive,
-                        boosting = snap.isBoosting,
+                        posX = finalSnap.playerPosX.toDouble(),
+                        posZ = finalSnap.playerPosZ.toDouble(),
+                        angle = finalSnap.playerAngle.toDouble(),
+                        length = finalSnap.length,
+                        score = finalSnap.score,
+                        kills = finalSnap.kills,
+                        alive = finalSnap.playerAlive,
+                        boosting = false,
+                        trailId = baseTrail,
+                        activeSkill = "",
+                        pickupClaim = finalSnap.lastPickupClaimToken,
                     )
-                    delay(120L)
                 }
-                // Send final elimination snapshot so peers immediately see death
-                val finalSnap = simulation.buildHudSnapshot()
-                onlineMultiplayerRepo?.updateLivePlayerState(
-                    roomCode = onlineRoomCode,
-                    posX = finalSnap.playerPosX.toDouble(),
-                    posZ = finalSnap.playerPosZ.toDouble(),
-                    angle = finalSnap.playerAngle.toDouble(),
-                    length = finalSnap.length,
-                    score = finalSnap.score,
-                    kills = finalSnap.kills,
-                    alive = finalSnap.playerAlive,
-                    boosting = false,
-                )
             }
         }
         if (isBluetooth) {
             btSyncJob = viewModelScope.launch {
+                val isHost = btLobbyState.value.isHost
+                var sentFinalDeath = false
+                var lastSentBtClaim = ""
+                var tick = 0
                 while (isActive && !simulation.matchEnded) {
                     val snap = _hudSnapshot.value
-                    bluetoothManager.sendLiveState(
-                        posX = snap.playerPosX,
-                        posZ = snap.playerPosZ,
-                        angle = snap.playerAngle,
-                        length = snap.length,
-                        score = snap.score,
-                        kills = snap.kills,
-                        alive = snap.playerAlive,
-                        boosting = snap.isBoosting,
-                    )
-                    delay(38L) // ~26 Hz low-latency Bluetooth state packets
+                    if (snap.playerAlive) {
+                        if (sentFinalDeath) {
+                            sentFinalDeath = false
+                        }
+                        bluetoothManager.sendLiveState(
+                            posX = snap.playerPosX,
+                            posZ = snap.playerPosZ,
+                            angle = snap.playerAngle,
+                            length = snap.length,
+                            score = snap.score,
+                            kills = snap.kills,
+                            alive = true,
+                            boosting = snap.isBoosting,
+                            activeSkill = snap.activeSkillId,
+                        )
+                    } else if (!sentFinalDeath) {
+                        sentFinalDeath = true
+                        bluetoothManager.sendLiveState(
+                            posX = snap.playerPosX,
+                            posZ = snap.playerPosZ,
+                            angle = snap.playerAngle,
+                            length = snap.length,
+                            score = snap.score,
+                            kills = snap.kills,
+                            alive = false,
+                            boosting = false,
+                            activeSkill = "",
+                        )
+                    }
+                    if (!isHost && snap.lastPickupClaimToken.isNotBlank() && snap.lastPickupClaimToken != lastSentBtClaim) {
+                        val parts = snap.lastPickupClaimToken.split(':')
+                        val pid = parts.getOrNull(0)?.toIntOrNull()
+                        val epoch = parts.getOrNull(1)?.toIntOrNull()
+                        if (pid != null && epoch != null) {
+                            bluetoothManager.sendGuestPickupClaim(pid, epoch)
+                            lastSentBtClaim = snap.lastPickupClaimToken
+                        }
+                    }
+                    bluetoothManager.drainRespawnEvents().forEach { ev ->
+                        simulation.applyRemotePlayerRespawn(
+                            uid = ev.uid,
+                            x = ev.x,
+                            z = ev.z,
+                            angle = ev.angle,
+                            score = ev.score,
+                            length = ev.length,
+                            kills = ev.kills,
+                            mass = ev.mass,
+                        )
+                    }
+                    if (isHost) {
+                        bluetoothManager.drainGuestPickupClaims().forEach { (id, epoch) ->
+                            simulation.applyHostPickupClaim(id, epoch)
+                        }
+                        if (tick % 2 == 0) {
+                            bluetoothManager.sendHostBotStates(simulation.exportLocalAiBotsSnapshot())
+                            bluetoothManager.sendHostPickups(simulation.exportSkillPickupsSnapshot())
+                        }
+                    }
+                    tick += 1
+                    delay(38L) // ~26 Hz low-latency Bluetooth state packets, ~13 Hz bot & pickup sync
                 }
-                // Send final elimination snapshot to Bluetooth peers
-                val finalSnap = simulation.buildHudSnapshot()
-                bluetoothManager.sendLiveState(
-                    posX = finalSnap.playerPosX,
-                    posZ = finalSnap.playerPosZ,
-                    angle = finalSnap.playerAngle,
-                    length = finalSnap.length,
-                    score = finalSnap.score,
-                    kills = finalSnap.kills,
-                    alive = finalSnap.playerAlive,
-                    boosting = false,
-                )
+                // Send final snapshot to Bluetooth peers
+                if (!sentFinalDeath) {
+                    val finalSnap = simulation.buildHudSnapshot()
+                    bluetoothManager.sendLiveState(
+                        posX = finalSnap.playerPosX,
+                        posZ = finalSnap.playerPosZ,
+                        angle = finalSnap.playerAngle,
+                        length = finalSnap.length,
+                        score = finalSnap.score,
+                        kills = finalSnap.kills,
+                        alive = finalSnap.playerAlive,
+                        boosting = false,
+                        activeSkill = "",
+                    )
+                }
+                if (isHost) {
+                    bluetoothManager.sendHostBotStates(simulation.exportLocalAiBotsSnapshot())
+                    bluetoothManager.sendHostPickups(simulation.exportSkillPickupsSnapshot())
+                }
             }
         }
     }
@@ -628,8 +862,14 @@ class GameViewModel(
             if (onlineRoomCode != null) {
                 val snap = _hudSnapshot.value
                 val top = snap.leaderboard.firstOrNull()
-                if (activeRoomState.value?.hostId == _onlineUserId.value && activeRoomState.value?.status == "playing") {
-                    onlineMultiplayerRepo?.finishMatch(onlineRoomCode, top?.uid, top?.name)
+                val room = activeRoomState.value
+                val myUid = _onlineUserId.value
+                if (room != null && myUid != null && room.status == "playing" &&
+                    (room.hostId == myUid || room.hostId !in room.memberUids)
+                ) {
+                    withTimeoutOrNull(1800L) {
+                        onlineMultiplayerRepo?.finishMatch(onlineRoomCode, top?.uid, top?.name)
+                    }
                 }
             }
             if (isBluetooth && btLobbyState.value.isHost && btLobbyState.value.status == "playing") {
@@ -650,12 +890,19 @@ class GameViewModel(
     }
 
     fun togglePause() {
+        if (simulation.matchEnded) {
+            _isPaused.value = false
+            simulation.isPaused = false
+            return
+        }
         soundEngine.playButtonTap()
         val next = !_isPaused.value
         _isPaused.value = next
         simulation.isPaused = next
         if (next) {
+            simulation.boostInputHeld = false
             soundEngine.setBoostActive(false)
+            soundEngine.setBossWarningIntensity(0f)
         }
     }
 
@@ -675,15 +922,24 @@ class GameViewModel(
         } else if (_selectedMode.value.isMultiplayer) {
             navigateToMenu()
         } else {
-            startSinglePlayerGame()
+            launchSinglePlayerMatch()
         }
     }
 
     fun setSteerAngle(angleRad: Float?) {
+        if (simulation.isSpectating || simulation.matchEnded) {
+            simulation.steerAngleInput = null
+            return
+        }
         simulation.steerAngleInput = angleRad
     }
 
     fun setBoostHeld(held: Boolean) {
+        if (simulation.isSpectating || simulation.matchEnded) {
+            simulation.boostInputHeld = false
+            soundEngine.setBoostActive(false)
+            return
+        }
         if (held && !simulation.boostInputHeld) {
             soundEngine.playBoostPulse()
         }
@@ -693,60 +949,191 @@ class GameViewModel(
         simulation.boostInputHeld = held
     }
 
-    // Offline-first Shop actions + optional cloud mirror
-    fun equipOrBuySkin(skinId: String) {
+    fun cycleSpectatorTarget(delta: Int) {
+        soundEngine.playButtonTap()
+        simulation.cycleSpectatorTarget(delta)
+    }
+
+    fun leaveSpectatorMatch() {
+        soundEngine.playButtonTap()
+        simulation.leaveSpectatorMatch()
+    }
+
+    fun respawnInBluetoothMatch() {
+        if (_selectedMode.value != GameMode.BLUETOOTH_MULTIPLAYER || simulation.matchEnded) return
+        val spawn = simulation.respawnLocalPlayerPreservingProgress() ?: return
+        val player = simulation.snakes.firstOrNull { it.isPlayer } ?: return
+        soundEngine.playMatchStart()
+        renderer.requestCameraSnap()
+        _hudSnapshot.value = simulation.buildHudSnapshot()
+        bluetoothManager.sendPlayerRespawn(
+            uid = player.uid,
+            x = spawn.first,
+            z = spawn.second,
+            angle = spawn.third,
+            score = player.score,
+            length = player.displayLength,
+            kills = player.kills,
+            mass = player.mass,
+        )
+    }
+
+    fun activateSkill(skill: SkillType) {
+        if (_isPaused.value || simulation.matchEnded || simulation.isSpectating) return
+        simulation.triggerPlayerSkill(skill)
+    }
+
+    fun previewCosmetics(
+        skinId: String? = null,
+        eyeId: String? = null,
+        accessoryId: String? = null,
+        trailId: String? = null,
+    ) {
+        val profile = (profileState.value as? UiState.Success)?.data
+        renderer.previewSkinId = skinId ?: profile?.equippedSkin ?: renderer.previewSkinId
+        renderer.previewEyeId = eyeId ?: profile?.equippedEye ?: renderer.previewEyeId
+        renderer.previewAccessoryId = accessoryId ?: profile?.equippedAccessory ?: renderer.previewAccessoryId
+        renderer.previewTrailId = trailId ?: profile?.equippedTrail ?: renderer.previewTrailId
+    }
+
+    fun previewSkill(skill: SkillType) {
+        soundEngine.playButtonTap()
+        resetPreviewToEquipped()
+        renderer.sceneMode = RenderSceneMode.SKILL_PREVIEW
+        renderer.previewSkillId = skill.id
+    }
+
+    fun resetPreviewToEquipped() {
+        val profile = (profileState.value as? UiState.Success)?.data ?: return
+        renderer.previewSkinId = profile.equippedSkin
+        renderer.previewEyeId = profile.equippedEye
+        renderer.previewAccessoryId = profile.equippedAccessory
+        renderer.previewTrailId = profile.equippedTrail
+    }
+
+    fun upgradeOrUnlockSkill(skill: SkillType) {
+        if (shopActionInFlight || !skill.isGrantable) return
         soundEngine.playButtonTap()
         val profile = (profileState.value as? UiState.Success)?.data ?: return
+        val currentLevels = settings.value.skillLevels
+        val currentLevel = (currentLevels[skill] ?: 0).coerceIn(0, SkillCatalog.MAX_LEVEL)
+        val cost = SkillCatalog.upgradeCostCoins(skill, currentLevel)
+        if (cost == null) {
+            _statusMessage.value = "${skill.displayName} is already MAX level"
+            return
+        }
+        if (profile.totalCoins < cost) {
+            _statusMessage.value = "Need $cost coins to ${if (currentLevel == 0) "unlock" else "upgrade"} ${skill.displayName}"
+            return
+        }
+        shopActionInFlight = true
         viewModelScope.launch {
-            localPlayerRepository.unlockAndEquipSkin(skinId)
-                .onSuccess {
-                    if (_onlineUserId.value != null) {
-                        onlinePlayerRepo?.unlockAndEquipSkin(profile, skinId)
+            try {
+                localPlayerRepository.spendCoins(cost.toLong())
+                    .onSuccess {
+                        val nextLevel = currentLevel + 1
+                        val updated = currentLevels.toMutableMap().apply { put(skill, nextLevel) }
+                        settingsRepository.updateSkillLevels(updated)
+                        simulation.playerSkillLevels = updated
+                        if (_onlineUserId.value != null) {
+                            onlinePlayerRepo?.spendCoins(profile, cost.toLong())
+                        }
+                        renderer.sceneMode = RenderSceneMode.SKILL_PREVIEW
+                        renderer.previewSkillId = skill.id
+                        soundEngine.playDailyReward()
+                        _statusMessage.value = if (currentLevel == 0) {
+                            "${skill.displayName} unlocked at Lv.1!"
+                        } else {
+                            "${skill.displayName} upgraded to Lv.$nextLevel!"
+                        }
                     }
-                }
-                .onFailure { _statusMessage.value = it.localizedMessage }
+                    .onFailure {
+                        _statusMessage.value = it.localizedMessage ?: "Unable to unlock skill"
+                    }
+            } finally {
+                shopActionInFlight = false
+            }
+        }
+    }
+
+    // Offline-first Shop actions + optional cloud mirror
+    fun equipOrBuySkin(skinId: String) {
+        if (shopActionInFlight) return
+        soundEngine.playButtonTap()
+        val profile = (profileState.value as? UiState.Success)?.data ?: return
+        shopActionInFlight = true
+        viewModelScope.launch {
+            try {
+                localPlayerRepository.unlockAndEquipSkin(skinId)
+                    .onSuccess {
+                        if (_onlineUserId.value != null) {
+                            onlinePlayerRepo?.unlockAndEquipSkin(profile, skinId)
+                        }
+                    }
+                    .onFailure { _statusMessage.value = it.localizedMessage }
+            } finally {
+                shopActionInFlight = false
+            }
         }
     }
 
     fun equipOrBuyEye(eyeId: String) {
+        if (shopActionInFlight) return
         soundEngine.playButtonTap()
         val profile = (profileState.value as? UiState.Success)?.data ?: return
+        shopActionInFlight = true
         viewModelScope.launch {
-            localPlayerRepository.unlockAndEquipEye(eyeId)
-                .onSuccess {
-                    if (_onlineUserId.value != null) {
-                        onlinePlayerRepo?.unlockAndEquipEye(profile, eyeId)
+            try {
+                localPlayerRepository.unlockAndEquipEye(eyeId)
+                    .onSuccess {
+                        if (_onlineUserId.value != null) {
+                            onlinePlayerRepo?.unlockAndEquipEye(profile, eyeId)
+                        }
                     }
-                }
-                .onFailure { _statusMessage.value = it.localizedMessage }
+                    .onFailure { _statusMessage.value = it.localizedMessage }
+            } finally {
+                shopActionInFlight = false
+            }
         }
     }
 
     fun equipOrBuyAccessory(accessoryId: String) {
+        if (shopActionInFlight) return
         soundEngine.playButtonTap()
         val profile = (profileState.value as? UiState.Success)?.data ?: return
+        shopActionInFlight = true
         viewModelScope.launch {
-            localPlayerRepository.unlockAndEquipAccessory(accessoryId)
-                .onSuccess {
-                    if (_onlineUserId.value != null) {
-                        onlinePlayerRepo?.unlockAndEquipAccessory(profile, accessoryId)
+            try {
+                localPlayerRepository.unlockAndEquipAccessory(accessoryId)
+                    .onSuccess {
+                        if (_onlineUserId.value != null) {
+                            onlinePlayerRepo?.unlockAndEquipAccessory(profile, accessoryId)
+                        }
                     }
-                }
-                .onFailure { _statusMessage.value = it.localizedMessage }
+                    .onFailure { _statusMessage.value = it.localizedMessage }
+            } finally {
+                shopActionInFlight = false
+            }
         }
     }
 
     fun equipOrBuyTrail(trailId: String) {
+        if (shopActionInFlight) return
         soundEngine.playButtonTap()
         val profile = (profileState.value as? UiState.Success)?.data ?: return
+        shopActionInFlight = true
         viewModelScope.launch {
-            localPlayerRepository.unlockAndEquipTrail(trailId)
-                .onSuccess {
-                    if (_onlineUserId.value != null) {
-                        onlinePlayerRepo?.unlockAndEquipTrail(profile, trailId)
+            try {
+                localPlayerRepository.unlockAndEquipTrail(trailId)
+                    .onSuccess {
+                        if (_onlineUserId.value != null) {
+                            onlinePlayerRepo?.unlockAndEquipTrail(profile, trailId)
+                        }
                     }
-                }
-                .onFailure { _statusMessage.value = it.localizedMessage }
+                    .onFailure { _statusMessage.value = it.localizedMessage }
+            } finally {
+                shopActionInFlight = false
+            }
         }
     }
 
@@ -763,36 +1150,60 @@ class GameViewModel(
         }
     }
 
+    fun updateAvatar(avatarId: String) {
+        soundEngine.playButtonTap()
+        viewModelScope.launch {
+            localPlayerRepository.updateAvatar(avatarId)
+                .onSuccess {
+                    _statusMessage.value = "Profile avatar updated"
+                }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
     // Bluetooth Multiplayer Actions
+    fun refreshBluetoothStatus() {
+        _btEnabledState.value = bluetoothManager.isBluetoothEnabled()
+        _btHasPermissionsState.value = bluetoothManager.hasRequiredPermissions()
+    }
+
     fun isBluetoothSupported(): Boolean = bluetoothManager.isBluetoothSupported()
     fun isBluetoothEnabled(): Boolean = bluetoothManager.isBluetoothEnabled()
     fun hasBluetoothPermissions(): Boolean = bluetoothManager.hasRequiredPermissions()
     fun btRequiredPermissions(): Array<String> = bluetoothManager.requiredPermissions()
 
     fun refreshBluetoothDevices() {
+        refreshBluetoothStatus()
         bluetoothManager.refreshPairedDevices()
     }
 
     fun startBluetoothScan() {
         soundEngine.playButtonTap()
+        refreshBluetoothStatus()
         bluetoothManager.startDiscovery()
     }
 
     fun hostBluetoothArena() {
         soundEngine.playButtonTap()
+        refreshBluetoothStatus()
         val profile = (profileState.value as? UiState.Success)?.data ?: return
         bluetoothManager.hostArena(profile, _selectedArena.value)
     }
 
     fun joinBluetoothDevice(address: String) {
         soundEngine.playButtonTap()
+        refreshBluetoothStatus()
         val profile = (profileState.value as? UiState.Success)?.data ?: return
         bluetoothManager.joinDevice(address, profile)
     }
 
-    fun updateBluetoothArenaSettings(arena: ArenaTheme, fillWithBots: Boolean) {
+    fun updateBluetoothArenaSettings(
+        arena: ArenaTheme,
+        fillWithBots: Boolean,
+        endlessMode: Boolean = btLobbyState.value.endlessMode,
+    ) {
         soundEngine.playButtonTap()
-        bluetoothManager.updateArenaSettings(arena, fillWithBots)
+        bluetoothManager.updateArenaSettings(arena, fillWithBots, endlessMode)
     }
 
     fun toggleBluetoothReady(ready: Boolean) {
@@ -837,7 +1248,7 @@ class GameViewModel(
         val profile = (profileState.value as? UiState.Success)?.data ?: return
         _multiplayerBusy.value = true
         viewModelScope.launch {
-            repo.createRoom(profile, _selectedArena.value, isPrivate = true, maxPlayers = 6)
+            repo.createRoom(profile, _selectedArena.value, isPrivate = true, maxPlayers = 8)
                 .onSuccess { room -> _activeRoomCode.value = room.roomCode }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not create room" }
             _multiplayerBusy.value = false
@@ -886,7 +1297,8 @@ class GameViewModel(
     }
 
     private fun runMultiplayerCountdown(room: MultiplayerRoom) {
-        viewModelScope.launch {
+        onlineCountdownJob?.cancel()
+        onlineCountdownJob = viewModelScope.launch {
             for (c in 3 downTo 1) {
                 if (activeRoomState.value?.roomCode != room.roomCode) return@launch
                 _countdownSeconds.value = c
@@ -895,7 +1307,9 @@ class GameViewModel(
             }
             _countdownSeconds.value = null
             if (room.hostId == _onlineUserId.value && activeRoomState.value?.status == "countdown") {
-                onlineMultiplayerRepo?.startMatch(room.roomCode)
+                withTimeoutOrNull(1800L) {
+                    onlineMultiplayerRepo?.startMatch(room.roomCode)
+                }
             }
         }
     }
@@ -903,17 +1317,21 @@ class GameViewModel(
     fun leaveActiveRoom() {
         val code = _activeRoomCode.value ?: return
         soundEngine.playButtonTap()
+        onlineCountdownJob?.cancel()
+        onlineCountdownJob = null
         _activeRoomCode.value = null
         _countdownSeconds.value = null
         launchedMultiplayerMatchCode = null
         viewModelScope.launch {
-            onlineMultiplayerRepo?.leaveRoom(code)
+            withTimeoutOrNull(1800L) {
+                onlineMultiplayerRepo?.leaveRoom(code)
+            }
         }
     }
 
     // Settings mutations
     fun setMusicVolume(v: Float) {
-        val clamped = v.coerceIn(0f, 1f)
+        val clamped = if (v.isNaN()) 0f else v.coerceIn(0f, 1f)
         liveMusicVolumeOverride.value = clamped
         soundEngine.musicVolume = clamped
         musicPersistJob?.cancel()
@@ -927,7 +1345,7 @@ class GameViewModel(
     }
 
     fun setSfxVolume(v: Float) {
-        val clamped = v.coerceIn(0f, 1f)
+        val clamped = if (v.isNaN()) 0f else v.coerceIn(0f, 1f)
         liveSfxVolumeOverride.value = clamped
         soundEngine.sfxVolume = clamped
         sfxPersistJob?.cancel()
@@ -1061,6 +1479,7 @@ class GameViewModel(
 
     fun onAppResumed() {
         soundEngine.setPaused(false)
+        refreshBluetoothStatus()
     }
 
     private fun unwrapFirestoreError(error: Throwable): FirebaseFirestoreException? =

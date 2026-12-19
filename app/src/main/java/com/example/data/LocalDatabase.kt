@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "local_profile")
@@ -29,6 +31,7 @@ data class LocalProfileEntity(
     val equippedEye: String = "classic_reptile",
     val equippedAccessory: String = "none",
     val equippedTrail: String = "standard_spark",
+    val equippedAvatar: String = "viper",
 ) {
     companion object {
         const val LOCAL_PROFILE_ID = "local_player"
@@ -69,13 +72,19 @@ interface LocalPlayerDao {
 
 @Database(
     entities = [LocalProfileEntity::class, LocalMatchRecordEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class SnakeArenaDatabase : RoomDatabase() {
     abstract fun localPlayerDao(): LocalPlayerDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_profile ADD COLUMN equippedAvatar TEXT NOT NULL DEFAULT 'viper'")
+            }
+        }
+
         @Volatile
         private var instance: SnakeArenaDatabase? = null
 
@@ -86,6 +95,7 @@ abstract class SnakeArenaDatabase : RoomDatabase() {
                     SnakeArenaDatabase::class.java,
                     "snake_arena_offline.db",
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build().also { instance = it }
             }

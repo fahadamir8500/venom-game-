@@ -272,6 +272,31 @@ class PlayerRepository(
         }
     }
 
+    suspend fun spendCoins(currentProfile: UserProfile, coinsToSpend: Long): Result<Unit> {
+        val safeCost = coinsToSpend.coerceAtLeast(0L)
+        if (currentProfile.totalCoins < safeCost) {
+            return Result.failure(IllegalStateException("Need ${safeCost - currentProfile.totalCoins} more coins"))
+        }
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            docPath = userRef.path
+            userRef.update(
+                mapOf(
+                    "totalCoins" to (currentProfile.totalCoins - safeCost).coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun unlockAndEquipSkin(profile: UserProfile, skinId: String): Result<Unit> {
         val skin = CosmeticCatalog.skinById(skinId)
         val alreadyUnlocked = skin.id in profile.unlockedSkins

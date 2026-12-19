@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
 import android.view.InputDevice
@@ -8,12 +9,10 @@ import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Box
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,11 +20,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -44,11 +42,15 @@ import com.example.data.signOutUser
 import com.example.engine.Math3D
 import com.example.model.UiState
 import com.example.ui.GameplayScreen
+import com.example.ui.LoadingScreen
 import com.example.ui.MainMenuScreen
 import com.example.ui.MultiplayerScreen
+import com.example.ui.NotificationBannerHost
 import com.example.ui.ProfileLeaderboardScreen
 import com.example.ui.SettingsScreen
 import com.example.ui.ShopScreen
+import com.example.ui.SkillsScreen
+import com.example.ui.TouchIndicatorHost
 import com.example.ui.theme.SnakeArenaTheme
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.GameViewModel
@@ -56,7 +58,6 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlin.math.hypot
 
@@ -67,6 +68,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         enableEdgeToEdge()
         incomingDeepLinkUri = intent?.data
         setContent {
@@ -122,7 +124,9 @@ fun SnakeArenaRoot(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
     val vm: GameViewModel = viewModel(
         key = "snake_arena_offline_first_vm",
@@ -194,11 +198,16 @@ fun SnakeArenaRoot(
     val btDiscovered by vm.btDiscoveredDevices.collectAsStateWithLifecycle()
     val btScanning by vm.btIsScanning.collectAsStateWithLifecycle()
     val btConnecting by vm.btIsConnecting.collectAsStateWithLifecycle()
+    val btEnabled by vm.btEnabledState.collectAsStateWithLifecycle()
+    val btHasPermissions by vm.btHasPermissionsState.collectAsStateWithLifecycle()
     val onlineUserId by vm.onlineUserId.collectAsStateWithLifecycle()
     val pendingInviteCode by vm.pendingInviteRoomCode.collectAsStateWithLifecycle()
 
+    var showLoadingScreen by rememberSaveable { mutableStateOf(deepLinkUri == null) }
+
     LaunchedEffect(deepLinkUri) {
         if (deepLinkUri != null) {
+            showLoadingScreen = false
             vm.handleDeepLink(deepLinkUri)
             onDeepLinkConsumed()
         }
@@ -207,27 +216,25 @@ fun SnakeArenaRoot(
     val profile = (profileState as? UiState.Success)?.data
 
     val triggerGoogleSignIn: () -> Unit = {
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                vm.showStatusMessage("Google account linked for cloud sync")
-            },
-            onAuthError = { msg ->
-                vm.showStatusMessage(msg)
-            },
-            scope = scope,
-        )
-    }
-
-    LaunchedEffect(statusMessage) {
-        if (statusMessage != null) {
-            delay(3200L)
-            vm.clearStatusMessage()
+        val cm = credentialManager
+        if (cm == null) {
+            vm.showStatusMessage("Google Sign-In is unavailable on this device")
+        } else {
+            onGoogleSignInClicked(
+                context = context,
+                credentialManager = cm,
+                onAuthSuccess = {
+                    vm.showStatusMessage("Google account linked for cloud sync")
+                },
+                onAuthError = { msg ->
+                    vm.showStatusMessage(msg)
+                },
+                scope = scope,
+            )
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    TouchIndicatorHost(modifier = Modifier.fillMaxSize()) {
         when (screen) {
             AppScreen.MAIN_MENU -> MainMenuScreen(
                 renderer = vm.renderer,
@@ -253,7 +260,11 @@ fun SnakeArenaRoot(
                 hapticsEnabled = settings.hapticsEnabled,
                 onSteerAngle = vm::setSteerAngle,
                 onBoostHeld = vm::setBoostHeld,
+                onActivateSkill = vm::activateSkill,
                 onTogglePause = vm::togglePause,
+                onCycleSpectator = vm::cycleSpectatorTarget,
+                onLeaveSpectator = vm::leaveSpectatorMatch,
+                onRespawnBt = vm::respawnInBluetoothMatch,
                 onRestart = vm::restartMatch,
                 onExitToMenu = vm::navigateToMenu,
             )
@@ -265,8 +276,20 @@ fun SnakeArenaRoot(
                 onSelectEye = vm::equipOrBuyEye,
                 onSelectAccessory = vm::equipOrBuyAccessory,
                 onSelectTrail = vm::equipOrBuyTrail,
+                onPreviewCosmetics = vm::previewCosmetics,
+                onResetPreview = vm::resetPreviewToEquipped,
                 onBack = vm::navigateToMenu,
                 initialTab = shopInitialTab,
+            )
+
+            AppScreen.SKILLS -> SkillsScreen(
+                renderer = vm.renderer,
+                profile = profile,
+                skillLevels = settings.skillLevels,
+                onPreviewSkill = vm::previewSkill,
+                onUpgradeSkill = vm::upgradeOrUnlockSkill,
+                onResetPreview = vm::resetPreviewToEquipped,
+                onBack = vm::navigateToMenu,
             )
 
             AppScreen.MULTIPLAYER -> MultiplayerScreen(
@@ -279,8 +302,8 @@ fun SnakeArenaRoot(
                 btScanning = btScanning,
                 btConnecting = btConnecting,
                 btSupported = vm.isBluetoothSupported(),
-                btEnabled = vm.isBluetoothEnabled(),
-                btHasPermissions = vm.hasBluetoothPermissions(),
+                btEnabled = btEnabled,
+                btHasPermissions = btHasPermissions,
                 btRequiredPermissions = vm.btRequiredPermissions(),
                 onRefreshBtDevices = vm::refreshBluetoothDevices,
                 onStartBtScan = vm::startBluetoothScan,
@@ -314,9 +337,15 @@ fun SnakeArenaRoot(
                 localLeaderboardState = localLeaderboardState,
                 globalLeaderboardState = globalLeaderboardState,
                 onUpdateName = vm::updatePlayerName,
+                onSelectAvatar = vm::updateAvatar,
                 onSignInOnline = triggerGoogleSignIn,
                 onSignOut = {
-                    signOutUser(credentialManager, scope)
+                    val cm = credentialManager
+                    if (cm != null) {
+                        signOutUser(cm, scope)
+                    } else {
+                        runCatching { auth?.signOut() }
+                    }
                     vm.showStatusMessage("Switched to offline profile")
                 },
                 onBack = vm::navigateToMenu,
@@ -334,15 +363,18 @@ fun SnakeArenaRoot(
             )
         }
 
-        if (statusMessage != null) {
-            Snackbar(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .safeDrawingPadding()
-                    .padding(16.dp),
-            ) {
-                Text(statusMessage!!)
-            }
+        NotificationBannerHost(
+            incomingMessage = statusMessage,
+            onConsumedMessage = vm::clearStatusMessage,
+        )
+
+        AnimatedVisibility(
+            visible = showLoadingScreen,
+            exit = fadeOut(animationSpec = tween(420)),
+        ) {
+            LoadingScreen(
+                onFinished = { showLoadingScreen = false },
+            )
         }
     }
 }

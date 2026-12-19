@@ -160,9 +160,9 @@ fun AuthScreen(
 
                     Spacer(Modifier.height(24.dp))
 
-                    if (errorMessage != null) {
+                    errorMessage?.let { msg ->
                         Text(
-                            text = errorMessage!!,
+                            text = msg,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error,
                             textAlign = TextAlign.Center,

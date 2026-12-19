@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.engine.SkillPickupSyncState
 import com.example.model.ArenaTheme
 import com.example.model.RoomPlayer
 import com.example.model.UserProfile
@@ -40,13 +41,26 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class BtDeviceItem(
     val name: String,
     val address: String,
     val paired: Boolean,
+)
+
+data class BtRespawnEvent(
+    val uid: String,
+    val x: Float,
+    val z: Float,
+    val angle: Float,
+    val score: Int,
+    val length: Int,
+    val kills: Int,
+    val mass: Float,
 )
 
 data class BluetoothLobbyState(
@@ -56,17 +70,74 @@ data class BluetoothLobbyState(
     val roomLabel: String = "Bluetooth Arena",
     val arenaId: String = ArenaTheme.CLASSIC_DARK.id,
     val fillWithBots: Boolean = true,
+    val endlessMode: Boolean = false,
     val status: String = "waiting", // waiting, countdown, playing, finished
     val countdownSec: Int? = null,
     val winnerUid: String? = null,
     val winnerName: String? = null,
     val players: List<RoomPlayer> = emptyList(),
+    val syncedBots: List<RoomPlayer> = emptyList(),
+    val syncedPickups: List<SkillPickupSyncState> = emptyList(),
 )
+
+interface BluetoothController {
+    val pairedDevices: StateFlow<List<BtDeviceItem>>
+    val discoveredDevices: StateFlow<List<BtDeviceItem>>
+    val isScanning: StateFlow<Boolean>
+    val isConnecting: StateFlow<Boolean>
+    val lobbyState: StateFlow<BluetoothLobbyState>
+    val errorEvents: StateFlow<String?>
+
+    fun isBluetoothSupported(): Boolean
+    fun isBluetoothEnabled(): Boolean
+    fun requiredPermissions(): Array<String>
+    fun hasRequiredPermissions(): Boolean
+    fun refreshPairedDevices()
+    fun startDiscovery()
+    fun stopDiscovery()
+    fun hostArena(profile: UserProfile, preferredArena: ArenaTheme)
+    fun joinDevice(address: String, profile: UserProfile)
+    fun updateArenaSettings(arena: ArenaTheme, fillWithBots: Boolean, endlessMode: Boolean = lobbyState.value.endlessMode)
+    fun toggleGuestReady(ready: Boolean)
+    fun hostStartCountdownAndMatch()
+    fun sendLiveState(
+        posX: Float,
+        posZ: Float,
+        angle: Float,
+        length: Int,
+        score: Int,
+        kills: Int,
+        alive: Boolean,
+        boosting: Boolean,
+        activeSkill: String = "",
+    )
+    fun sendHostBotStates(bots: List<RoomPlayer>)
+    fun sendHostPickups(pickups: List<SkillPickupSyncState>)
+    fun sendGuestPickupClaim(pickupId: Int, epoch: Int)
+    fun drainGuestPickupClaims(): List<Pair<Int, Int>>
+    fun sendPlayerRespawn(
+        uid: String,
+        x: Float,
+        z: Float,
+        angle: Float,
+        score: Int,
+        length: Int,
+        kills: Int,
+        mass: Float,
+    )
+    fun drainRespawnEvents(): List<BtRespawnEvent>
+    fun hostFinishMatch(winnerUid: String?, winnerName: String?)
+    fun resetToWaitingIfHost()
+    fun localSessionUid(): String
+    fun clearError()
+    fun leaveSession()
+    fun release()
+}
 
 @SuppressLint("MissingPermission")
 class BluetoothMultiplayerManager(
     context: Context,
-) {
+) : BluetoothController {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -75,26 +146,27 @@ class BluetoothMultiplayerManager(
     private val adapter: BluetoothAdapter? get() = bluetoothManager?.adapter
 
     private val _pairedDevices = MutableStateFlow<List<BtDeviceItem>>(emptyList())
-    val pairedDevices: StateFlow<List<BtDeviceItem>> = _pairedDevices.asStateFlow()
+    override val pairedDevices: StateFlow<List<BtDeviceItem>> = _pairedDevices.asStateFlow()
 
     private val _discoveredDevices = MutableStateFlow<List<BtDeviceItem>>(emptyList())
-    val discoveredDevices: StateFlow<List<BtDeviceItem>> = _discoveredDevices.asStateFlow()
+    override val discoveredDevices: StateFlow<List<BtDeviceItem>> = _discoveredDevices.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
-    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+    override val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val _isConnecting = MutableStateFlow(false)
-    val isConnecting: StateFlow<Boolean> = _isConnecting.asStateFlow()
+    override val isConnecting: StateFlow<Boolean> = _isConnecting.asStateFlow()
 
     private val _lobbyState = MutableStateFlow(BluetoothLobbyState())
-    val lobbyState: StateFlow<BluetoothLobbyState> = _lobbyState.asStateFlow()
+    override val lobbyState: StateFlow<BluetoothLobbyState> = _lobbyState.asStateFlow()
 
     private val _errorEvents = MutableStateFlow<String?>(null)
-    val errorEvents: StateFlow<String?> = _errorEvents.asStateFlow()
+    override val errorEvents: StateFlow<String?> = _errorEvents.asStateFlow()
 
     private var serverSocket: BluetoothServerSocket? = null
     private var acceptJob: Job? = null
     private var connectJob: Job? = null
+    private var countdownJob: Job? = null
     private var receiverRegistered = false
 
     private class PeerConnection(
@@ -112,6 +184,10 @@ class BluetoothMultiplayerManager(
     private val hostPeers = ConcurrentHashMap<String, PeerConnection>()
     private var clientPeer: PeerConnection? = null
     private val playerMap = ConcurrentHashMap<String, RoomPlayer>()
+    private val guestClaimLock = Any()
+    private val guestClaimQueue = ArrayDeque<Pair<Int, Int>>()
+    private val respawnLock = Any()
+    private val respawnQueue = ArrayDeque<BtRespawnEvent>()
     private var localProfileSnapshot: UserProfile? = null
     private var localUid: String = "local_player"
 
@@ -151,15 +227,15 @@ class BluetoothMultiplayerManager(
         }
     }
 
-    fun isBluetoothSupported(): Boolean = adapter != null
+    override fun isBluetoothSupported(): Boolean = adapter != null
 
-    fun isBluetoothEnabled(): Boolean = try {
+    override fun isBluetoothEnabled(): Boolean = try {
         adapter?.isEnabled == true
     } catch (_: SecurityException) {
         false
     }
 
-    fun requiredPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    override fun requiredPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         arrayOf(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_CONNECT,
@@ -169,7 +245,7 @@ class BluetoothMultiplayerManager(
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
-    fun hasRequiredPermissions(): Boolean = requiredPermissions().all { perm ->
+    override fun hasRequiredPermissions(): Boolean = requiredPermissions().all { perm ->
         ContextCompat.checkSelfPermission(appContext, perm) == PackageManager.PERMISSION_GRANTED
     }
 
@@ -185,7 +261,7 @@ class BluetoothMultiplayerManager(
         ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun refreshPairedDevices() {
+    override fun refreshPairedDevices() {
         val bt = adapter ?: return
         if (!hasConnectPermission()) return
         try {
@@ -202,7 +278,7 @@ class BluetoothMultiplayerManager(
         }
     }
 
-    fun startDiscovery() {
+    override fun startDiscovery() {
         val bt = adapter
         if (bt == null) {
             _errorEvents.value = "Bluetooth is not supported on this device"
@@ -232,7 +308,7 @@ class BluetoothMultiplayerManager(
         }
     }
 
-    fun stopDiscovery() {
+    override fun stopDiscovery() {
         val bt = adapter ?: return
         if (!hasScanPermission()) return
         try {
@@ -242,7 +318,7 @@ class BluetoothMultiplayerManager(
         _isScanning.value = false
     }
 
-    fun hostArena(profile: UserProfile, preferredArena: ArenaTheme) {
+    override fun hostArena(profile: UserProfile, preferredArena: ArenaTheme) {
         val bt = adapter
         if (bt == null) {
             _errorEvents.value = "Bluetooth is not supported on this device"
@@ -304,7 +380,7 @@ class BluetoothMultiplayerManager(
         }
     }
 
-    fun joinDevice(address: String, profile: UserProfile) {
+    override fun joinDevice(address: String, profile: UserProfile) {
         val bt = adapter
         if (bt == null) {
             _errorEvents.value = "Bluetooth is not supported on this device"
@@ -359,7 +435,7 @@ class BluetoothMultiplayerManager(
 
                 enqueueControl(
                     peer,
-                    "HELLO|${clean(localUid)}|${clean(profile.displayName)}|${clean(profile.equippedSkin)}|${clean(profile.equippedEye)}|${clean(profile.equippedAccessory)}|${clean(profile.equippedTrail)}"
+                    "HELLO|${clean(localUid)}|${clean(profile.displayName)}|${clean(profile.equippedSkin)}|${clean(profile.equippedEye)}|${clean(profile.equippedAccessory)}|${clean(profile.equippedTrail)}|${clean(profile.equippedAvatar)}"
                 )
 
                 readLoop(socket) { line ->
@@ -383,19 +459,37 @@ class BluetoothMultiplayerManager(
     private fun handleIncomingHostSocket(socket: BluetoothSocket) {
         scope.launch {
             val key = socket.remoteDevice?.address ?: "peer_${System.nanoTime()}"
-            val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+            val writer = try {
+                BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+            } catch (_: IOException) {
+                runCatching { socket.close() }
+                return@launch
+            }
             val peer = PeerConnection(key = key, socket = socket, writer = writer)
             hostPeers[key] = peer
             startPeerWriter(peer)
-            readLoop(socket) { line ->
-                handleHostMessage(peer, line)
-            }
-            hostPeers.remove(key)
-            peer.writerJob?.cancel()
-            val removedUid = peer.uid
-            if (removedUid != null) {
-                playerMap.remove(removedUid)
-                syncHostLobbyPlayersAndBroadcast()
+            try {
+                readLoop(socket) { line ->
+                    handleHostMessage(peer, line)
+                }
+            } finally {
+                hostPeers.remove(key)
+                closePeerSync(peer)
+                val removedUid = peer.uid
+                if (removedUid != null) {
+                    if (_lobbyState.value.status == "playing") {
+                        playerMap[removedUid]?.let { cur ->
+                            val deadPlayer = cur.copy(alive = false, boosting = false)
+                            playerMap[removedUid] = deadPlayer
+                            refreshLobbyPlayersSnapshot()
+                            val deadPkt = formatStatePacket(deadPlayer)
+                            hostPeers.values.forEach { other -> enqueueState(other, removedUid, deadPkt) }
+                        }
+                    } else {
+                        playerMap.remove(removedUid)
+                        syncHostLobbyPlayersAndBroadcast()
+                    }
+                }
             }
         }
     }
@@ -423,6 +517,11 @@ class BluetoothMultiplayerManager(
         when (type) {
             "HELLO" -> {
                 if (parts.size < 7) return
+                val curStatus = _lobbyState.value.status
+                if (curStatus == "playing" || curStatus == "countdown") {
+                    enqueueControl(peer, "LEAVE|busy")
+                    return
+                }
                 val uid = parts[1]
                 peer.uid = uid
                 val spawnIdx = playerMap.size
@@ -436,6 +535,7 @@ class BluetoothMultiplayerManager(
                     eyeId = parts[4].ifBlank { "classic_reptile" },
                     accessoryId = parts[5].ifBlank { "none" },
                     trailId = parts[6].ifBlank { "standard_spark" },
+                    avatarId = parts.getOrNull(7)?.ifBlank { "viper" } ?: "viper",
                     ready = true,
                     alive = true,
                     posX = cos(spawnIdx * 1.3) * 18.0,
@@ -464,10 +564,49 @@ class BluetoothMultiplayerManager(
                     }
                 }
             }
+            "PKC" -> {
+                val pickupId = parts.getOrNull(1)?.toIntOrNull() ?: return
+                val epoch = parts.getOrNull(2)?.toIntOrNull() ?: return
+                synchronized(guestClaimLock) {
+                    guestClaimQueue.addLast(pickupId to epoch)
+                }
+            }
+            "RSP" -> {
+                val ev = parseRespawnPacket(parts) ?: return
+                playerMap[ev.uid]?.let { cur ->
+                    playerMap[ev.uid] = cur.copy(
+                        alive = true,
+                        posX = ev.x.toDouble(),
+                        posZ = ev.z.toDouble(),
+                        angle = ev.angle.toDouble(),
+                        score = ev.score.toLong(),
+                        length = ev.length.toLong(),
+                        kills = ev.kills.toLong(),
+                        boosting = false,
+                    )
+                }
+                refreshLobbyPlayersSnapshot()
+                synchronized(respawnLock) { respawnQueue.addLast(ev) }
+                hostPeers.values.forEach { other ->
+                    if (other.key != peer.key) {
+                        enqueueControl(other, line)
+                    }
+                }
+            }
             "LEAVE" -> {
                 val uid = peer.uid ?: return
-                playerMap.remove(uid)
-                syncHostLobbyPlayersAndBroadcast()
+                if (_lobbyState.value.status == "playing") {
+                    playerMap[uid]?.let { cur ->
+                        val deadPlayer = cur.copy(alive = false, boosting = false)
+                        playerMap[uid] = deadPlayer
+                        refreshLobbyPlayersSnapshot()
+                        val deadPkt = formatStatePacket(deadPlayer)
+                        hostPeers.values.forEach { other -> enqueueState(other, uid, deadPkt) }
+                    }
+                } else {
+                    playerMap.remove(uid)
+                    syncHostLobbyPlayersAndBroadcast()
+                }
             }
         }
     }
@@ -477,11 +616,12 @@ class BluetoothMultiplayerManager(
         val type = parts.firstOrNull() ?: return
         when (type) {
             "PLAYERS" -> {
-                // PLAYERS|hostId|arenaId|fillBots|p1;p2;...
+                // PLAYERS|hostId|arenaId|fillBots|p1;p2;...|endlessMode(optional)
                 if (parts.size < 5) return
                 val hostId = parts[1]
                 val arenaId = parts[2]
                 val fillBots = parts[3].toBooleanStrictOrNull() ?: true
+                val endless = parts.getOrNull(5)?.toBooleanStrictOrNull() ?: _lobbyState.value.endlessMode
                 val entries = parts[4].split(';').filter { it.isNotBlank() }
                 val newMap = HashMap<String, RoomPlayer>()
                 for (entry in entries) {
@@ -503,6 +643,7 @@ class BluetoothMultiplayerManager(
                         posX = f[7].toDoubleOrNull() ?: 0.0,
                         posZ = f[8].toDoubleOrNull() ?: 0.0,
                         angle = f[9].toDoubleOrNull() ?: 0.0,
+                        avatarId = f.getOrNull(10)?.ifBlank { "viper" } ?: "viper",
                     )
                 }
                 playerMap.clear()
@@ -511,13 +652,19 @@ class BluetoothMultiplayerManager(
                     hostId = hostId,
                     arenaId = arenaId,
                     fillWithBots = fillBots,
+                    endlessMode = endless,
                     players = playerMap.values.toList(),
                 )
             }
             "ARENA" -> {
                 val arenaId = parts.getOrNull(1) ?: return
                 val fillBots = parts.getOrNull(2)?.toBooleanStrictOrNull() ?: _lobbyState.value.fillWithBots
-                _lobbyState.value = _lobbyState.value.copy(arenaId = arenaId, fillWithBots = fillBots)
+                val endless = parts.getOrNull(3)?.toBooleanStrictOrNull() ?: _lobbyState.value.endlessMode
+                _lobbyState.value = _lobbyState.value.copy(
+                    arenaId = arenaId,
+                    fillWithBots = fillBots,
+                    endlessMode = endless,
+                )
             }
             "COUNTDOWN" -> {
                 val sec = parts.getOrNull(1)?.toIntOrNull()
@@ -526,14 +673,42 @@ class BluetoothMultiplayerManager(
             "START" -> {
                 val arenaId = parts.getOrNull(1) ?: _lobbyState.value.arenaId
                 val fillBots = parts.getOrNull(2)?.toBooleanStrictOrNull() ?: _lobbyState.value.fillWithBots
+                val endless = parts.getOrNull(3)?.toBooleanStrictOrNull() ?: _lobbyState.value.endlessMode
+                synchronized(respawnLock) { respawnQueue.clear() }
+                for ((uid, p) in playerMap) {
+                    playerMap[uid] = p.copy(alive = true, score = 0L, kills = 0L, length = 12L, boosting = false)
+                }
                 _lobbyState.value = _lobbyState.value.copy(
                     arenaId = arenaId,
                     fillWithBots = fillBots,
+                    endlessMode = endless,
                     status = "playing",
                     countdownSec = null,
                     winnerUid = null,
                     winnerName = null,
+                    players = playerMap.values.toList(),
+                    syncedBots = emptyList(),
+                    syncedPickups = emptyList(),
                 )
+            }
+            "RSP" -> {
+                val ev = parseRespawnPacket(parts) ?: return
+                if (ev.uid != localUid) {
+                    playerMap[ev.uid]?.let { cur ->
+                        playerMap[ev.uid] = cur.copy(
+                            alive = true,
+                            posX = ev.x.toDouble(),
+                            posZ = ev.z.toDouble(),
+                            angle = ev.angle.toDouble(),
+                            score = ev.score.toLong(),
+                            length = ev.length.toLong(),
+                            kills = ev.kills.toLong(),
+                            boosting = false,
+                        )
+                    }
+                    refreshLobbyPlayersSnapshot()
+                    synchronized(respawnLock) { respawnQueue.addLast(ev) }
+                }
             }
             "STATE" -> {
                 val updated = parseStatePacket(parts) ?: return
@@ -541,6 +716,58 @@ class BluetoothMultiplayerManager(
                     playerMap[updated.userId] = updated
                     refreshLobbyPlayersSnapshot()
                 }
+            }
+            "BOTS" -> {
+                val payload = parts.getOrNull(1).orEmpty()
+                val bots = if (payload.isBlank()) {
+                    emptyList()
+                } else {
+                    payload.split(';').mapNotNull { entry ->
+                        val f = entry.split(',')
+                        if (f.size < 10) return@mapNotNull null
+                        val uid = f[0]
+                        RoomPlayer(
+                            id = uid,
+                            userId = uid,
+                            roomId = "bluetooth",
+                            visibility = "bluetooth",
+                            displayName = f[1],
+                            skinId = f[2],
+                            eyeId = f.getOrNull(10)?.ifBlank { "classic_reptile" } ?: "classic_reptile",
+                            accessoryId = f.getOrNull(11)?.ifBlank { "none" } ?: "none",
+                            trailId = f.getOrNull(12)?.ifBlank { "standard_spark" } ?: "standard_spark",
+                            ready = true,
+                            posX = f[3].toDoubleOrNull() ?: 0.0,
+                            posZ = f[4].toDoubleOrNull() ?: 0.0,
+                            angle = f[5].toDoubleOrNull() ?: 0.0,
+                            length = f[6].toLongOrNull() ?: 12L,
+                            score = f[7].toLongOrNull() ?: 0L,
+                            alive = f[8] == "1",
+                            boosting = f[9] == "1",
+                        )
+                    }
+                }
+                _lobbyState.value = _lobbyState.value.copy(syncedBots = bots)
+            }
+            "PKP" -> {
+                val payload = parts.getOrNull(1).orEmpty()
+                val pickups = if (payload.isBlank()) {
+                    emptyList()
+                } else {
+                    payload.split(';').mapNotNull { entry ->
+                        val f = entry.split(',')
+                        if (f.size < 6) return@mapNotNull null
+                        SkillPickupSyncState(
+                            id = f[0].toIntOrNull() ?: return@mapNotNull null,
+                            skillId = f[1],
+                            x = f[2].toFloatOrNull() ?: 0f,
+                            z = f[3].toFloatOrNull() ?: 0f,
+                            active = f[4] == "1",
+                            epoch = f[5].toIntOrNull() ?: 0,
+                        )
+                    }
+                }
+                _lobbyState.value = _lobbyState.value.copy(syncedPickups = pickups)
             }
             "END" -> {
                 val winUid = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
@@ -552,28 +779,43 @@ class BluetoothMultiplayerManager(
                 )
             }
             "RESET" -> {
+                for ((uid, p) in playerMap) {
+                    playerMap[uid] = p.copy(alive = true, score = 0L, kills = 0L, length = 12L, boosting = false)
+                }
                 _lobbyState.value = _lobbyState.value.copy(
                     status = "waiting",
                     countdownSec = null,
                     winnerUid = null,
                     winnerName = null,
+                    players = playerMap.values.toList(),
+                    syncedBots = emptyList(),
+                    syncedPickups = emptyList(),
                 )
             }
             "LEAVE" -> {
-                _errorEvents.value = "Bluetooth host closed the arena"
+                val reason = parts.getOrNull(1)
+                _errorEvents.value = if (reason == "busy") {
+                    "Bluetooth match already in progress — wait for next round"
+                } else {
+                    "Bluetooth host closed the arena"
+                }
                 leaveSession()
             }
         }
     }
 
-    fun updateArenaSettings(arena: ArenaTheme, fillWithBots: Boolean) {
+    override fun updateArenaSettings(arena: ArenaTheme, fillWithBots: Boolean, endlessMode: Boolean) {
         val state = _lobbyState.value
         if (!state.active || !state.isHost) return
-        _lobbyState.value = state.copy(arenaId = arena.id, fillWithBots = fillWithBots)
-        broadcastFromHost("ARENA|${arena.id}|$fillWithBots")
+        _lobbyState.value = state.copy(
+            arenaId = arena.id,
+            fillWithBots = fillWithBots,
+            endlessMode = endlessMode,
+        )
+        broadcastFromHost("ARENA|${arena.id}|$fillWithBots|$endlessMode")
     }
 
-    fun toggleGuestReady(ready: Boolean) {
+    override fun toggleGuestReady(ready: Boolean) {
         val state = _lobbyState.value
         if (!state.active || state.isHost) return
         playerMap[localUid]?.let { cur ->
@@ -585,10 +827,16 @@ class BluetoothMultiplayerManager(
         }
     }
 
-    fun hostStartCountdownAndMatch() {
+    override fun hostStartCountdownAndMatch() {
         val state = _lobbyState.value
         if (!state.active || !state.isHost) return
-        scope.launch {
+        if (state.status == "countdown" || state.status == "playing") return
+        for ((uid, p) in playerMap) {
+            playerMap[uid] = p.copy(alive = true, score = 0L, kills = 0L, length = 12L, boosting = false)
+        }
+        syncHostLobbyPlayersAndBroadcast()
+        countdownJob?.cancel()
+        countdownJob = scope.launch {
             for (c in 3 downTo 1) {
                 if (!_lobbyState.value.active) return@launch
                 _lobbyState.value = _lobbyState.value.copy(status = "countdown", countdownSec = c)
@@ -596,13 +844,22 @@ class BluetoothMultiplayerManager(
                 delay(850L)
             }
             if (!_lobbyState.value.active) return@launch
+            synchronized(guestClaimLock) { guestClaimQueue.clear() }
+            synchronized(respawnLock) { respawnQueue.clear() }
             val cur = _lobbyState.value
-            _lobbyState.value = cur.copy(status = "playing", countdownSec = null, winnerUid = null, winnerName = null)
-            broadcastFromHost("START|${cur.arenaId}|${cur.fillWithBots}")
+            _lobbyState.value = cur.copy(
+                status = "playing",
+                countdownSec = null,
+                winnerUid = null,
+                winnerName = null,
+                syncedBots = emptyList(),
+                syncedPickups = emptyList(),
+            )
+            broadcastFromHost("START|${cur.arenaId}|${cur.fillWithBots}|${cur.endlessMode}")
         }
     }
 
-    fun sendLiveState(
+    override fun sendLiveState(
         posX: Float,
         posZ: Float,
         angle: Float,
@@ -611,16 +868,17 @@ class BluetoothMultiplayerManager(
         kills: Int,
         alive: Boolean,
         boosting: Boolean,
+        activeSkill: String,
     ) {
         val state = _lobbyState.value
         if (!state.active || state.status != "playing") return
         val p = localProfileSnapshot ?: return
-        val packet = buildString {
+        val packet = buildString(140) {
             append("STATE|")
             append(clean(localUid)).append('|')
-            append(String.format(java.util.Locale.US, "%.2f", posX)).append('|')
-            append(String.format(java.util.Locale.US, "%.2f", posZ)).append('|')
-            append(String.format(java.util.Locale.US, "%.3f", angle)).append('|')
+            appendFixed2(posX.toDouble()).append('|')
+            appendFixed2(posZ.toDouble()).append('|')
+            appendFixed3(angle.toDouble()).append('|')
             append(length).append('|')
             append(score).append('|')
             append(kills).append('|')
@@ -630,7 +888,8 @@ class BluetoothMultiplayerManager(
             append(clean(p.equippedEye)).append('|')
             append(clean(p.equippedAccessory)).append('|')
             append(clean(p.equippedTrail)).append('|')
-            append(clean(p.displayName))
+            append(clean(p.displayName)).append('|')
+            append(clean(activeSkill))
         }
         if (state.isHost) {
             hostPeers.values.forEach { peer ->
@@ -643,31 +902,153 @@ class BluetoothMultiplayerManager(
         }
     }
 
-    fun hostFinishMatch(winnerUid: String?, winnerName: String?) {
+    override fun sendHostBotStates(bots: List<RoomPlayer>) {
+        val state = _lobbyState.value
+        if (!state.active || !state.isHost || state.status != "playing" || hostPeers.isEmpty()) return
+        val packet = buildString(bots.size * 64 + 8) {
+            append("BOTS|")
+            for (i in bots.indices) {
+                if (i > 0) append(';')
+                val b = bots[i]
+                append(clean(b.userId)).append(',')
+                append(clean(b.displayName)).append(',')
+                append(clean(b.skinId)).append(',')
+                appendFixed1(b.posX).append(',')
+                appendFixed1(b.posZ).append(',')
+                appendFixed2(b.angle).append(',')
+                append(b.length).append(',')
+                append(b.score).append(',')
+                append(if (b.alive) '1' else '0').append(',')
+                append(if (b.boosting) '1' else '0').append(',')
+                append(clean(b.eyeId)).append(',')
+                append(clean(b.accessoryId)).append(',')
+                append(clean(b.trailId))
+            }
+        }
+        hostPeers.values.forEach { peer ->
+            enqueueState(peer, "_BOTS_", packet)
+        }
+    }
+
+    override fun sendHostPickups(pickups: List<SkillPickupSyncState>) {
+        val state = _lobbyState.value
+        if (!state.active || !state.isHost || state.status != "playing" || hostPeers.isEmpty()) return
+        val packet = buildString(pickups.size * 32 + 8) {
+            append("PKP|")
+            for (i in pickups.indices) {
+                if (i > 0) append(';')
+                val p = pickups[i]
+                append(p.id).append(',')
+                append(clean(p.skillId)).append(',')
+                appendFixed1(p.x.toDouble()).append(',')
+                appendFixed1(p.z.toDouble()).append(',')
+                append(if (p.active) '1' else '0').append(',')
+                append(p.epoch)
+            }
+        }
+        hostPeers.values.forEach { peer ->
+            enqueueState(peer, "_PKP_", packet)
+        }
+    }
+
+    override fun sendGuestPickupClaim(pickupId: Int, epoch: Int) {
+        val state = _lobbyState.value
+        if (!state.active || state.isHost || state.status != "playing") return
+        clientPeer?.let { peer ->
+            enqueueControl(peer, "PKC|$pickupId|$epoch")
+        }
+    }
+
+    override fun drainGuestPickupClaims(): List<Pair<Int, Int>> = synchronized(guestClaimLock) {
+        if (guestClaimQueue.isEmpty()) return emptyList()
+        val drained = ArrayList<Pair<Int, Int>>(guestClaimQueue.size)
+        while (guestClaimQueue.isNotEmpty()) {
+            drained.add(guestClaimQueue.removeFirst())
+        }
+        drained
+    }
+
+    override fun sendPlayerRespawn(
+        uid: String,
+        x: Float,
+        z: Float,
+        angle: Float,
+        score: Int,
+        length: Int,
+        kills: Int,
+        mass: Float,
+    ) {
+        val state = _lobbyState.value
+        if (!state.active || state.status != "playing") return
+        val pkt = buildString(96) {
+            append("RSP|")
+            append(clean(uid)).append('|')
+            appendFixed2(x.toDouble()).append('|')
+            appendFixed2(z.toDouble()).append('|')
+            appendFixed3(angle.toDouble()).append('|')
+            append(score).append('|')
+            append(length).append('|')
+            append(kills).append('|')
+            appendFixed2(mass.toDouble())
+        }
+        if (state.isHost) {
+            hostPeers.values.forEach { peer -> enqueueControl(peer, pkt) }
+        } else {
+            clientPeer?.let { peer -> enqueueControl(peer, pkt) }
+        }
+    }
+
+    override fun drainRespawnEvents(): List<BtRespawnEvent> = synchronized(respawnLock) {
+        if (respawnQueue.isEmpty()) return emptyList()
+        val drained = ArrayList<BtRespawnEvent>(respawnQueue.size)
+        while (respawnQueue.isNotEmpty()) {
+            drained.add(respawnQueue.removeFirst())
+        }
+        drained
+    }
+
+    override fun hostFinishMatch(winnerUid: String?, winnerName: String?) {
         val state = _lobbyState.value
         if (!state.active || !state.isHost) return
         _lobbyState.value = state.copy(status = "finished", winnerUid = winnerUid, winnerName = winnerName)
         broadcastFromHost("END|${clean(winnerUid ?: "")}|${clean(winnerName ?: "")}")
     }
 
-    fun resetToWaitingIfHost() {
+    override fun resetToWaitingIfHost() {
+        countdownJob?.cancel()
+        countdownJob = null
         val state = _lobbyState.value
         if (!state.active) return
-        _lobbyState.value = state.copy(status = "waiting", countdownSec = null, winnerUid = null, winnerName = null)
+        synchronized(guestClaimLock) { guestClaimQueue.clear() }
+        synchronized(respawnLock) { respawnQueue.clear() }
+        for ((uid, p) in playerMap) {
+            playerMap[uid] = p.copy(alive = true, score = 0L, kills = 0L, length = 12L, boosting = false)
+        }
+        _lobbyState.value = state.copy(
+            status = "waiting",
+            countdownSec = null,
+            winnerUid = null,
+            winnerName = null,
+            players = playerMap.values.toList(),
+            syncedBots = emptyList(),
+            syncedPickups = emptyList(),
+        )
         if (state.isHost) {
             broadcastFromHost("RESET")
             syncHostLobbyPlayersAndBroadcast()
         }
     }
 
-    fun localSessionUid(): String = localUid
+    override fun localSessionUid(): String = localUid
 
-    fun clearError() {
+    override fun clearError() {
         _errorEvents.value = null
     }
 
-    fun leaveSession() {
+    override fun leaveSession() {
         stopDiscovery()
+        countdownJob?.cancel()
+        countdownJob = null
         val wasHost = _lobbyState.value.isHost
         val oldHostPeers = hostPeers.values.toList()
         hostPeers.clear()
@@ -695,11 +1076,13 @@ class BluetoothMultiplayerManager(
         }
 
         playerMap.clear()
+        synchronized(guestClaimLock) { guestClaimQueue.clear() }
+        synchronized(respawnLock) { respawnQueue.clear() }
         _isConnecting.value = false
         _lobbyState.value = BluetoothLobbyState()
     }
 
-    fun release() {
+    override fun release() {
         stopDiscovery()
         hostPeers.values.forEach { closePeerSync(it) }
         hostPeers.clear()
@@ -711,6 +1094,8 @@ class BluetoothMultiplayerManager(
         }
         serverSocket = null
         playerMap.clear()
+        synchronized(guestClaimLock) { guestClaimQueue.clear() }
+        synchronized(respawnLock) { respawnQueue.clear() }
         _isConnecting.value = false
         _lobbyState.value = BluetoothLobbyState()
         if (receiverRegistered) {
@@ -739,9 +1124,10 @@ class BluetoothMultiplayerManager(
                 String.format(java.util.Locale.US, "%.2f", p.posX),
                 String.format(java.util.Locale.US, "%.2f", p.posZ),
                 String.format(java.util.Locale.US, "%.3f", p.angle),
+                clean(p.avatarId),
             ).joinToString(",")
         }
-        broadcastFromHost("PLAYERS|${clean(state.hostId)}|${clean(state.arenaId)}|${state.fillWithBots}|$encoded")
+        broadcastFromHost("PLAYERS|${clean(state.hostId)}|${clean(state.arenaId)}|${state.fillWithBots}|$encoded|${state.endlessMode}")
     }
 
     private fun refreshLobbyPlayersSnapshot() {
@@ -833,6 +1219,25 @@ class BluetoothMultiplayerManager(
         }
     }
 
+    private fun formatStatePacket(p: RoomPlayer): String = buildString {
+        append("STATE|")
+        append(clean(p.userId)).append('|')
+        append(String.format(java.util.Locale.US, "%.2f", p.posX)).append('|')
+        append(String.format(java.util.Locale.US, "%.2f", p.posZ)).append('|')
+        append(String.format(java.util.Locale.US, "%.3f", p.angle)).append('|')
+        append(p.length).append('|')
+        append(p.score).append('|')
+        append(p.kills).append('|')
+        append(p.alive).append('|')
+        append(p.boosting).append('|')
+        append(clean(p.skinId)).append('|')
+        append(clean(p.eyeId)).append('|')
+        append(clean(p.accessoryId)).append('|')
+        append(clean(p.trailId)).append('|')
+        append(clean(p.displayName)).append('|')
+        append(clean(p.activeSkill))
+    }
+
     private fun parseStatePacket(parts: List<String>): RoomPlayer? {
         if (parts.size < 15) return null
         val uid = parts[1]
@@ -854,7 +1259,23 @@ class BluetoothMultiplayerManager(
             accessoryId = parts[12].ifBlank { "none" },
             trailId = parts[13].ifBlank { "standard_spark" },
             displayName = parts[14].ifBlank { "Player" },
+            activeSkill = parts.getOrNull(15).orEmpty(),
             ready = true,
+        )
+    }
+
+    private fun parseRespawnPacket(parts: List<String>): BtRespawnEvent? {
+        if (parts.size < 9) return null
+        val uid = parts[1].takeIf { it.isNotBlank() } ?: return null
+        return BtRespawnEvent(
+            uid = uid,
+            x = parts[2].toFloatOrNull() ?: 0f,
+            z = parts[3].toFloatOrNull() ?: 0f,
+            angle = parts[4].toFloatOrNull() ?: 0f,
+            score = parts[5].toIntOrNull() ?: 0,
+            length = parts[6].toIntOrNull() ?: 12,
+            kills = parts[7].toIntOrNull() ?: 0,
+            mass = parts[8].toFloatOrNull() ?: 5f,
         )
     }
 
@@ -871,6 +1292,7 @@ class BluetoothMultiplayerManager(
             eyeId = profile.equippedEye,
             accessoryId = profile.equippedAccessory,
             trailId = profile.equippedTrail,
+            avatarId = profile.equippedAvatar,
             ready = ready,
             alive = true,
             posX = cos(ang) * r,
@@ -881,12 +1303,47 @@ class BluetoothMultiplayerManager(
 
     private fun registerReceiverIfNeeded() {
         if (receiverRegistered) return
-        val filter = IntentFilter().apply {
-            addAction(BluetoothDevice.ACTION_FOUND)
-            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(BluetoothDevice.ACTION_FOUND)
+                addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            }
+            ContextCompat.registerReceiver(appContext, discoveryReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            receiverRegistered = true
+        }.onFailure { e ->
+            Log.w(TAG, "Unable to register Bluetooth discovery receiver", e)
         }
-        ContextCompat.registerReceiver(appContext, discoveryReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
-        receiverRegistered = true
+    }
+
+    private fun StringBuilder.appendFixed1(v: Double): StringBuilder {
+        val scaled = (v * 10.0).roundToInt()
+        if (scaled < 0) append('-')
+        val absVal = abs(scaled)
+        append(absVal / 10).append('.').append(absVal % 10)
+        return this
+    }
+
+    private fun StringBuilder.appendFixed2(v: Double): StringBuilder {
+        val scaled = (v * 100.0).roundToInt()
+        if (scaled < 0) append('-')
+        val absVal = abs(scaled)
+        append(absVal / 100).append('.')
+        val frac = absVal % 100
+        if (frac < 10) append('0')
+        append(frac)
+        return this
+    }
+
+    private fun StringBuilder.appendFixed3(v: Double): StringBuilder {
+        val scaled = (v * 1000.0).roundToInt()
+        if (scaled < 0) append('-')
+        val absVal = abs(scaled)
+        append(absVal / 1000).append('.')
+        val frac = absVal % 1000
+        if (frac < 100) append('0')
+        if (frac < 10) append('0')
+        append(frac)
+        return this
     }
 
     private fun clean(s: String): String =

@@ -94,12 +94,18 @@ uniform vec3 uColorSecondary;
 uniform vec3 uColorBelly;
 uniform float uMetallic;
 uniform float uEmissive;
-uniform int uPatternType; // 0=solid, 1=diamond scales, 2=cobra saddles, 3=neonPulse, 4=molten/cosmic
+uniform int uPatternType; // -1=outline, 0=solid, 1=scales, 2=chevrons, 3=neon, 4=molten, 5=fire, 6=ice, 7=shadow, 8=lightning, 9=toxic, 10=galaxy
 uniform highp float uTime;
 uniform float uSegmentPhase;
 uniform float uAlpha;
 
 void main() {
+    if (uPatternType < 0) {
+        // Smooth subtle outline silhouette pass (used for Bluetooth human opponents)
+        gl_FragColor = vec4(uColorPrimary, uAlpha);
+        return;
+    }
+
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 L = normalize(uLightDir);
@@ -112,7 +118,6 @@ void main() {
     if (uPatternType == 1) {
         // Staggered diamond reptile scales using crisp rhombus SDF + micro-ridge bump
         vec2 sc = vec2(vUv.x * 16.0, vUv.y * 8.0 + uSegmentPhase * 0.45);
-        vec2 gv = fract(sc) - 0.5;
         float rowShift = mod(floor(sc.y), 2.0) * 0.5;
         vec2 gv2 = fract(vec2(sc.x + rowShift, sc.y)) - 0.5;
         float diamond = abs(gv2.x) + abs(gv2.y);
@@ -123,7 +128,6 @@ void main() {
         N = normalize(N + vec3(gv2.x * 0.22, gv2.y * 0.16, 0.0));
         localSpecBoost = mix(0.75, 1.38, scaleBody) + scaleEdge * 0.24;
 
-        // Dorsal iridescent spine stripe + lateral racing trim + belly scutes
         float dorsalPeak = smoothstep(0.70, 0.96, N.y);
         baseColor = mix(baseColor, mix(uColorPrimary, vec3(1.0), 0.18), dorsalPeak * 0.35);
         float latStripe = exp(-pow((N.y + 0.12) * 7.2, 2.0));
@@ -165,6 +169,147 @@ void main() {
         patternGlow = vein * 0.72 + hotCore * 0.48;
         float bellyMask = smoothstep(-0.14, -0.58, N.y);
         baseColor = mix(baseColor, uColorBelly, bellyMask * 0.48);
+    } else if (uPatternType == 5) {
+        // Fire (Inferno Blaze): rising flame tongues + hot golden core + ember armor
+        float flameWave = sin(vUv.x * 16.0 + sin(uTime * 6.5 + uSegmentPhase) * 1.4)
+                        + cos(vUv.y * 12.0 - uTime * 7.2 + uSegmentPhase * 0.9);
+        float blaze = smoothstep(-0.25, 0.85, flameWave);
+        float whiteHot = smoothstep(0.72, 1.35, flameWave);
+        baseColor = mix(uColorBelly, uColorPrimary, blaze);
+        baseColor = mix(baseColor, uColorSecondary, whiteHot * 0.85);
+        patternGlow = blaze * 0.55 + whiteHot * 0.62;
+        localSpecBoost = 1.12;
+    } else if (uPatternType == 6) {
+        // Ice (Glacier Frost): sharp crystalline facets + frosted highlights
+        vec2 ic = vec2(vUv.x * 12.0, vUv.y * 10.0 + uSegmentPhase * 0.5);
+        vec2 ig = fract(ic) - 0.5;
+        float shard = max(abs(ig.x * 1.2 + ig.y * 0.5), abs(ig.y * 1.1));
+        float facet = 1.0 - smoothstep(0.24, 0.48, shard);
+        float frostEdge = smoothstep(0.32, 0.49, shard);
+        baseColor = mix(uColorBelly, uColorPrimary, facet);
+        baseColor = mix(baseColor, uColorSecondary, frostEdge * 0.82);
+        N = normalize(N + vec3(ig.x * 0.28, ig.y * 0.22, 0.0));
+        patternGlow = frostEdge * 0.42;
+        localSpecBoost = 1.75;
+    } else if (uPatternType == 7) {
+        // Shadow (Shadow Eclipse): stealth obsidian scales + pulsing dark-violet eclipse aura
+        float ripple = sin(uSegmentPhase * 1.4 - uTime * 3.2 + abs(vUv.x - 0.5) * 8.0);
+        float edgeAura = smoothstep(0.45, 0.95, ripple) * (1.0 - abs(N.y) * 0.6);
+        vec2 sc = fract(vec2(vUv.x * 18.0, vUv.y * 9.0 + uSegmentPhase * 0.5)) - 0.5;
+        float diamond = abs(sc.x) + abs(sc.y);
+        float scaleMask = 1.0 - smoothstep(0.32, 0.50, diamond);
+        baseColor = mix(uColorPrimary * 0.65, uColorBelly, scaleMask * 0.55);
+        baseColor = mix(baseColor, uColorSecondary, edgeAura * 0.72);
+        patternGlow = edgeAura * 0.55;
+        localSpecBoost = 1.28;
+    } else if (uPatternType == 8) {
+        // Lightning (Lightning Volt): crackling electric arcs over storm armor
+        float jitter = sin(vUv.y * 28.0 + uTime * 14.0 + uSegmentPhase * 3.0) * 0.14;
+        float arcA = 1.0 - smoothstep(0.0, 0.09, abs(fract(vUv.x * 3.0 + jitter) - 0.5));
+        float arcB = 1.0 - smoothstep(0.0, 0.07, abs(fract(vUv.x * 5.0 - jitter * 1.4 + uSegmentPhase * 0.2) - 0.5));
+        float flash = 0.55 + 0.45 * sin(uTime * 11.0 + uSegmentPhase * 1.7);
+        float bolt = max(arcA, arcB) * flash;
+        baseColor = mix(uColorBelly, uColorPrimary, 0.65);
+        baseColor = mix(baseColor, uColorSecondary, bolt * 0.92);
+        baseColor = mix(baseColor, vec3(1.0), smoothstep(0.68, 0.98, bolt) * 0.55);
+        patternGlow = bolt * 0.95;
+        localSpecBoost = 1.45;
+    } else if (uPatternType == 9) {
+        // Toxic (Toxic Acid): dark bio-armor + glowing neon acid bubbles & veins
+        vec2 tc = vec2(vUv.x * 10.0, vUv.y * 8.0 + uSegmentPhase * 0.6);
+        vec2 tid = floor(tc);
+        float seed = fract(sin(dot(tid, vec2(12.9898, 78.233))) * 43758.5453);
+        float bubbleDist = length(fract(tc) - 0.5);
+        float pulseR = 0.24 + 0.08 * sin(uTime * 4.5 + seed * 18.0);
+        float droplet = step(0.45, seed) * (1.0 - smoothstep(pulseR * 0.55, pulseR, bubbleDist));
+        float dorsalBand = smoothstep(0.55, 0.90, N.y) * (0.6 + 0.4 * sin(uSegmentPhase * 2.0 - uTime * 3.5));
+        baseColor = mix(uColorPrimary, uColorBelly, dorsalBand * 0.52);
+        baseColor = mix(baseColor, uColorSecondary, droplet * 0.95);
+        patternGlow = (droplet * 0.85 + dorsalBand * 0.40);
+        localSpecBoost = 1.38;
+    } else if (uPatternType == 10) {
+        // Galaxy (Astral Galaxy): cosmic nebula gradients + twinkling stardust specks
+        float neb = 0.5 + 0.5 * sin(vUv.x * 8.0 + uSegmentPhase * 0.8 - uTime * 1.6) * cos(vUv.y * 10.0 + uTime * 1.1);
+        vec3 spaceMix = mix(uColorPrimary, uColorSecondary, neb * 0.85);
+        spaceMix = mix(spaceMix, uColorBelly, smoothstep(0.25, 0.88, abs(N.x)) * 0.45);
+        vec2 sc = fract(vec2(vUv.x * 16.0, vUv.y * 12.0 + uSegmentPhase));
+        vec2 sid = floor(vec2(vUv.x * 16.0, vUv.y * 12.0 + uSegmentPhase));
+        float sSeed = fract(sin(dot(sid, vec2(27.13, 91.7))) * 43758.5453);
+        float star = step(0.80, sSeed) * (1.0 - smoothstep(0.05, 0.18, length(sc - 0.5)));
+        float twinkle = 0.55 + 0.45 * sin(uTime * 6.0 + sSeed * 40.0);
+        baseColor = mix(spaceMix, vec3(1.0, 0.98, 1.0), star * twinkle);
+        patternGlow = star * twinkle * 0.95 + neb * 0.35;
+        localSpecBoost = 1.50;
+    } else if (uPatternType == 11) {
+        // ZAMO (Imperial Astral Dragon): Royal void indigo-obsidian armor + molten celestial gold runes + astral cyan energy seams
+        vec2 hx = vec2(vUv.x * 14.0, vUv.y * 8.5 + uSegmentPhase * 0.48);
+        float hShift = mod(floor(hx.y), 2.0) * 0.5;
+        vec2 hg = fract(vec2(hx.x + hShift, hx.y)) - 0.5;
+        float diamondPlate = abs(hg.x) * 1.12 + abs(hg.y) * 0.92;
+        float plate = 1.0 - smoothstep(0.24, 0.46, diamondPlate);
+        float goldRim = smoothstep(0.28, 0.45, diamondPlate) * (1.0 - smoothstep(0.45, 0.54, diamondPlate));
+        N = normalize(N + vec3(hg.x * 0.28, hg.y * 0.22, 0.0));
+        float astralWave = 0.5 + 0.5 * sin(uSegmentPhase * 1.35 - uTime * 3.8 + vUv.x * 4.5);
+        float runeSeam = smoothstep(0.62, 0.94, abs(sin(vUv.x * 14.0 - vUv.y * 6.0 + uSegmentPhase * 1.2 + uTime * 1.8)));
+        vec3 voidIndigo = vec3(0.06, 0.04, 0.19);
+        vec3 royalViolet = vec3(0.32, 0.14, 0.62);
+        vec3 celestialGold = vec3(1.00, 0.80, 0.24);
+        vec3 astralCyan = vec3(0.14, 0.88, 1.00);
+        vec3 armorMix = mix(voidIndigo, royalViolet, plate * (0.45 + 0.35 * astralWave));
+        armorMix = mix(armorMix, celestialGold, goldRim * 0.88);
+        float dorsalRidge = smoothstep(0.56, 0.92, N.y) * (0.65 + 0.35 * astralWave);
+        float cyanPulse = runeSeam * (0.45 + 0.55 * astralWave) * 0.82;
+        float bellyMask = smoothstep(-0.14, -0.58, N.y);
+        baseColor = mix(armorMix, astralCyan, cyanPulse * 0.65 + dorsalRidge * 0.35);
+        baseColor = mix(baseColor, vec3(0.10, 0.52, 0.72), bellyMask * 0.55);
+        baseColor = mix(baseColor, celestialGold, dorsalRidge * 0.52);
+        float starGlint = pow(max(0.0, sin(vUv.x * 16.0 + uTime * 4.4) * cos(vUv.y * 12.0 - uSegmentPhase * 1.5)), 6.0);
+        baseColor = mix(baseColor, vec3(1.00, 0.92, 0.58), starGlint * 0.55);
+        patternGlow = goldRim * 0.52 + cyanPulse * 0.78 + dorsalRidge * 0.44 + starGlint * 0.60;
+        localSpecBoost = 1.95;
+    } else if (uPatternType == 12) {
+        // LISHU (Dark Horror Snake): Black obsidian scales + eerie toxic light-green creeping veins & shadow aura
+        vec2 sc = vec2(vUv.x * 15.0, vUv.y * 9.0 + uSegmentPhase * 0.5);
+        float rowShift = mod(floor(sc.y), 2.0) * 0.5;
+        vec2 gv = fract(vec2(sc.x + rowShift, sc.y)) - 0.5;
+        float shard = abs(gv.x) * 1.15 + abs(gv.y) * 0.85;
+        float plate = 1.0 - smoothstep(0.24, 0.48, shard);
+        float crackEdge = smoothstep(0.30, 0.48, shard) * (1.0 - smoothstep(0.48, 0.56, shard));
+        N = normalize(N + vec3(gv.x * 0.26, gv.y * 0.22, 0.0));
+        float dreadPulse = 0.5 + 0.5 * sin(uSegmentPhase * 1.5 - uTime * 4.6 + vUv.x * 4.0);
+        float veinWave = sin(vUv.x * 18.0 + sin(vUv.y * 12.0 + uTime * 2.2) * 1.4 + uSegmentPhase * 1.8);
+        float toxicVein = smoothstep(0.48, 0.88, veinWave) * (0.55 + 0.45 * dreadPulse);
+        vec3 deepBlack = vec3(0.04, 0.05, 0.04);
+        vec3 charcoalMoss = vec3(0.11, 0.18, 0.10);
+        vec3 neonToxic = vec3(0.42, 1.00, 0.30);
+        baseColor = mix(deepBlack, charcoalMoss, plate * 0.72);
+        baseColor = mix(baseColor, neonToxic, crackEdge * 0.55 + toxicVein * 0.92);
+        float bellyMask = smoothstep(-0.14, -0.58, N.y);
+        baseColor = mix(baseColor, vec3(0.07, 0.14, 0.07), bellyMask * 0.55);
+        patternGlow = toxicVein * 0.98 + crackEdge * 0.38;
+        localSpecBoost = 1.42;
+    } else if (uPatternType == 13) {
+        // ZAMAN (Lava Demon Snake): Black volcanic basalt armor + flowing fiery red-orange molten lava cracks
+        vec2 sc = vec2(vUv.x * 14.0, vUv.y * 8.0 + uSegmentPhase * 0.45);
+        float rShift = mod(floor(sc.y), 2.0) * 0.5;
+        vec2 gv = fract(vec2(sc.x + rShift, sc.y)) - 0.5;
+        float basalt = max(abs(gv.x), abs(gv.y));
+        float plateBody = 1.0 - smoothstep(0.24, 0.45, basalt);
+        float fissure = smoothstep(0.30, 0.46, basalt);
+        N = normalize(N + vec3(gv.x * 0.30, gv.y * 0.24, 0.0));
+        float magmaFlow = sin(vUv.x * 14.0 + cos(vUv.y * 10.0 - uTime * 3.8) * 1.6 + uSegmentPhase * 1.6);
+        float river = smoothstep(0.12, 0.78, magmaFlow);
+        float heatCore = smoothstep(0.62, 0.96, magmaFlow) * (0.65 + 0.35 * sin(uTime * 6.0 + uSegmentPhase * 2.0));
+        vec3 obsidian = vec3(0.05, 0.03, 0.03);
+        vec3 emberRed = vec3(0.96, 0.12, 0.04);
+        vec3 lavaOrange = vec3(1.00, 0.48, 0.06);
+        vec3 whiteHot = vec3(1.00, 0.88, 0.40);
+        baseColor = mix(obsidian, vec3(0.14, 0.05, 0.04), plateBody * 0.85);
+        baseColor = mix(baseColor, emberRed, fissure * 0.92 + river * 0.78);
+        baseColor = mix(baseColor, lavaOrange, heatCore * 0.85);
+        baseColor = mix(baseColor, whiteHot, smoothstep(0.84, 0.99, magmaFlow) * 0.45);
+        patternGlow = fissure * 0.55 + river * 0.78 + heatCore * 0.85;
+        localSpecBoost = 1.68;
     }
 
     // 3-point commercial studio illumination: warm key, cool fill, floor bounce, Fresnel rim
@@ -211,13 +356,12 @@ uniform vec3 uGridLineColor;
 uniform vec3 uBorderGlowColor;
 uniform highp float uArenaRadius;
 uniform highp float uTime;
-uniform int uArenaType; // 0=dark,1=neon,2=jungle,3=golden,4=space
+uniform int uArenaType; // 0=dark,1=neon,2=jungle,3=golden,4=space,5=arctic
 
 void main() {
     highp float dist = length(vWorldPos.xz);
-    highp float ang = atan(vWorldPos.z, vWorldPos.x);
 
-    // Rich architectural floor tiles with beveled borders & corner detail
+    // Clean architectural floor tiles with subtle beveled seams
     float tileSize = (uArenaType == 1) ? 4.4 : 4.8;
     highp vec2 cell = vWorldPos.xz / tileSize;
     vec2 f = fract(cell);
@@ -230,74 +374,61 @@ void main() {
     float edgeX = min(f.x, 1.0 - f.x);
     float edgeY = min(f.y, 1.0 - f.y);
     float edge = min(edgeX, edgeY);
-    float lineWidth = (uArenaType == 1) ? 0.052 : 0.034;
+    float lineWidth = (uArenaType == 1 || uArenaType == 5) ? 0.044 : 0.032;
     float lineMask = 1.0 - smoothstep(0.0, lineWidth, edge);
     float innerBevel = smoothstep(lineWidth, lineWidth + 0.075, edge);
-    tileCol *= mix(0.80, 1.06, innerBevel);
+    tileCol *= mix(0.84, 1.05, innerBevel);
 
-    // Corner diamond accent inside tiles for crisp commercial floor texture
+    // Subtle corner diamond accent inside floor tiles (no rings or spokes)
     vec2 corner = abs(f - 0.5);
-    float cornerMark = smoothstep(0.42, 0.48, max(corner.x, corner.y));
+    float cornerMark = smoothstep(0.43, 0.48, max(corner.x, corner.y));
 
-    // Tactical radial arena compass sectors + energy pulse wave
-    float spokeWave = abs(sin(ang * 4.0));
-    float sectorSpoke = (1.0 - smoothstep(0.0, 0.024, spokeWave)) * smoothstep(8.0, 20.0, dist) * (1.0 - smoothstep(uArenaRadius * 0.94, uArenaRadius, dist));
-    float centerMedallion = 1.0 - smoothstep(0.0, 0.40, abs(dist - 11.5));
-    float innerEmblem = smoothstep(11.5, 0.0, dist) * (0.12 + 0.08 * sin(dist * 1.4 - uTime * 2.2));
-    float midRing = 1.0 - smoothstep(0.0, 0.36, abs(dist - uArenaRadius * 0.56));
-    float sweepWave = exp(-pow((fract(dist / 26.0 - uTime * 0.18) - 0.5) * 6.5, 2.0));
-
-    float gridIntensity = (uArenaType == 1 || uArenaType == 4) ? 0.84 : 0.44;
+    float gridIntensity = (uArenaType == 1 || uArenaType == 4 || uArenaType == 5) ? 0.72 : 0.40;
     vec3 col = mix(tileCol, uGridLineColor, lineMask * gridIntensity);
 
-    // Theme-specific floor atmosphere & texture richness
+    // Theme-specific floor atmosphere & texture richness (zero decorative rings/zones)
     if (uArenaType == 0) {
-        // Classic Dark: subtle cyan circuit corner dots + studio sheen
-        col += uGridLineColor * (cornerMark * 0.12 + sectorSpoke * 0.16);
+        col += uGridLineColor * (cornerMark * 0.10);
     } else if (uArenaType == 1) {
-        // Neon Cyber: dual-tone cyan/magenta pulse waves along grid
-        vec3 pulseHue = mix(uGridLineColor, uBorderGlowColor, 0.5 + 0.5 * sin(uTime * 1.4 + dist * 0.08));
-        col += pulseHue * (sweepWave * 0.22 + cornerMark * 0.18 + sectorSpoke * 0.24);
+        col += uGridLineColor * (cornerMark * 0.14);
     } else if (uArenaType == 2) {
-        // Jungle Ruins: sunlit dappled forest canopy patches + warm moss crevices
         float canopy = sin(vWorldPos.x * 0.16 + uTime * 0.25) * cos(vWorldPos.z * 0.14 - uTime * 0.20);
-        col += vec3(0.14, 0.20, 0.06) * smoothstep(0.15, 0.85, canopy) * 0.45;
-        col = mix(col, vec3(0.08, 0.24, 0.10), lineMask * 0.35);
+        col += vec3(0.14, 0.22, 0.06) * smoothstep(0.15, 0.85, canopy) * 0.42;
+        col = mix(col, vec3(0.08, 0.26, 0.10), lineMask * 0.34);
     } else if (uArenaType == 3) {
-        // Golden Palace: brushed gold inlay filigree & center royal emblem glow
-        col += uBorderGlowColor * (cornerMark * 0.20 + sectorSpoke * 0.22 + innerEmblem * 0.35);
-    } else {
-        // Cosmic Void: twinkling starfield flecks embedded inside translucent void tiles
+        col += uBorderGlowColor * (cornerMark * 0.14);
+    } else if (uArenaType == 4) {
         vec2 starCell = fract(vWorldPos.xz * 0.92);
         vec2 starId = floor(vWorldPos.xz * 0.92);
         float starSeed = fract(sin(dot(starId, vec2(12.9898, 78.233))) * 43758.5453);
         float starDist = length(starCell - 0.5);
-        float starGlow = step(0.84, starSeed) * (1.0 - smoothstep(0.03, 0.13, starDist)) * (0.55 + 0.45 * sin(uTime * 3.2 + starSeed * 30.0));
-        col += mix(uGridLineColor, vec3(1.0), 0.6) * (starGlow * 0.75 + sweepWave * 0.14);
+        float starGlow = step(0.84, starSeed) * (1.0 - smoothstep(0.03, 0.14, starDist)) * (0.55 + 0.45 * sin(uTime * 3.0 + starSeed * 30.0));
+        col += mix(uGridLineColor, vec3(1.0), 0.6) * (starGlow * 0.75);
+    } else if (uArenaType == 5) {
+        // Frostbite Citadel: crisp glacial crystal sheen & subtle frost facets
+        float frostNoise = sin(vWorldPos.x * 0.45 + id.y * 1.1) * cos(vWorldPos.z * 0.45 - id.x * 0.9);
+        float glint = smoothstep(0.72, 0.98, frostNoise) * (0.65 + 0.35 * sin(uTime * 1.8 + id.x * 2.1));
+        col += vec3(0.62, 0.92, 1.0) * (cornerMark * 0.16 + glint * 0.22);
     }
-
-    col += uGridLineColor * ((centerMedallion + midRing) * 0.26 + innerEmblem * 0.20);
 
     // Studio floor specular sheen
     vec3 N = vec3(0.0, 1.0, 0.0);
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 L = normalize(uLightDir);
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.20;
+    float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.18;
     col += vec3(spec) * (1.0 - lineMask * 0.55);
 
-    // High-contrast warning barrier near boundary wall
-    float borderDist = uArenaRadius - dist;
-    float dangerGlow = 1.0 - smoothstep(0.0, 6.8, borderDist);
-    float pulse = 0.72 + 0.28 * sin(uTime * 4.8);
-    col = mix(col, uBorderGlowColor * (1.16 + 0.34 * pulse), dangerGlow * 0.72);
+    // Simple, clean solid ~5px perimeter border ONLY (no wide halo, no colored zones/rings)
+    float borderEdge = 1.0 - smoothstep(0.11, 0.18, abs(uArenaRadius - dist));
+    col = mix(col, uBorderGlowColor, borderEdge);
 
-    // Beyond boundary wall atmospheric fade into arena backdrop
-    float outMask = smoothstep(uArenaRadius - 0.15, uArenaRadius + 0.9, dist);
-    col = mix(col, uBorderGlowColor * 0.11, outMask * 0.88);
+    // Clean outside void beyond the perimeter border
+    float outMask = smoothstep(uArenaRadius + 0.14, uArenaRadius + 0.34, dist);
+    col = mix(col, uFloorPrimary * 0.22, outMask * 0.94);
 
-    float fog = smoothstep(uArenaRadius * 0.90, uArenaRadius * 1.48, dist);
-    col = mix(col, uFloorPrimary * 0.28, fog * 0.74);
+    float fog = smoothstep(uArenaRadius * 1.08, uArenaRadius * 1.55, dist);
+    col = mix(col, uFloorPrimary * 0.16, fog * 0.80);
 
     gl_FragColor = vec4(col, 1.0);
 }

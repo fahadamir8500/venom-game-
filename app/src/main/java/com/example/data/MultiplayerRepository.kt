@@ -138,7 +138,7 @@ class MultiplayerRepository(
                 "status" to "waiting",
                 "maxPlayers" to maxPlayers.coerceIn(2, 8).toLong(),
                 "memberUids" to memberUids,
-                "matchDurationSec" to 120L,
+                "matchDurationSec" to 180L,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -240,20 +240,39 @@ class MultiplayerRepository(
 
             val playerRef = roomRef.collection("players").document(uid)
             val spawnIdx = refreshedRoom.memberUids.indexOf(uid).coerceAtLeast(0)
+            val spawnCount = refreshedRoom.memberUids.size.coerceAtLeast(1)
+            val spawnAngle = (spawnIdx.toDouble() / spawnCount) * (Math.PI * 2.0)
+            val spawnRadius = 18.0
             val playerSnap = playerRef.get().await()
             if (playerSnap.exists()) {
-                playerRef.update(
-                    mapOf(
-                        "memberUids" to refreshedRoom.memberUids,
-                        "displayName" to sanitizeName(profile.displayName),
-                        "skinId" to profile.equippedSkin,
-                        "eyeId" to profile.equippedEye,
-                        "accessoryId" to profile.equippedAccessory,
-                        "trailId" to profile.equippedTrail,
-                        "ready" to true,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+                val stillAlive = playerSnap.getBoolean("alive") ?: true
+                if (refreshedRoom.status == "playing" && !stillAlive) {
+                    return Result.failure(IllegalStateException("You were eliminated and cannot rejoin this match"))
+                }
+                if (refreshedRoom.status == "finished") {
+                    return Result.failure(IllegalStateException("Match already finished"))
+                }
+                val updates = buildMap<String, Any> {
+                    put("memberUids", refreshedRoom.memberUids)
+                    put("displayName", sanitizeName(profile.displayName))
+                    put("skinId", profile.equippedSkin)
+                    put("eyeId", profile.equippedEye)
+                    put("accessoryId", profile.equippedAccessory)
+                    put("trailId", profile.equippedTrail)
+                    put("ready", true)
+                    if (refreshedRoom.status == "waiting") {
+                        put("alive", true)
+                        put("boosting", false)
+                        put("posX", kotlin.math.cos(spawnAngle) * spawnRadius)
+                        put("posZ", kotlin.math.sin(spawnAngle) * spawnRadius)
+                        put("angle", spawnAngle + Math.PI)
+                        put("length", 12L)
+                        put("score", 0L)
+                        put("kills", 0L)
+                    }
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                playerRef.update(updates).await()
             } else {
                 playerRef.set(
                     buildPlayerCreatePayload(
@@ -267,6 +286,40 @@ class MultiplayerRepository(
                 ).await()
             }
             Result.success(refreshedRoom)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetPlayerForMatchStart(
+        roomCode: String,
+        posX: Double,
+        posZ: Double,
+        angle: Double,
+    ): Result<Unit> {
+        var docPath = "rooms/$roomCode/players"
+        return try {
+            val uid = requireUserId()
+            val playerRef = db.collection("rooms").document(roomCode)
+                .collection("players").document(uid)
+            docPath = playerRef.path
+            playerRef.update(
+                mapOf(
+                    "alive" to true,
+                    "boosting" to false,
+                    "posX" to posX.coerceIn(-490.0, 490.0),
+                    "posZ" to posZ.coerceIn(-490.0, 490.0),
+                    "angle" to angle.coerceIn(-99.0, 99.0),
+                    "length" to 12L,
+                    "score" to 0L,
+                    "kills" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -389,6 +442,9 @@ class MultiplayerRepository(
         kills: Int,
         alive: Boolean,
         boosting: Boolean,
+        trailId: String = "standard_spark",
+        activeSkill: String = "",
+        pickupClaim: String = "",
     ): Result<Unit> {
         var docPath = "rooms/$roomCode/players"
         return try {
@@ -396,6 +452,14 @@ class MultiplayerRepository(
             val playerRef = db.collection("rooms").document(roomCode)
                 .collection("players").document(uid)
             docPath = playerRef.path
+            val baseTrail = trailId.substringBefore('#').ifBlank { "standard_spark" }.take(16)
+            val skillPart = activeSkill.take(8)
+            val claimPart = pickupClaim.take(10)
+            val packedTrail = when {
+                claimPart.isNotBlank() -> "$baseTrail#$skillPart#$claimPart"
+                skillPart.isNotBlank() -> "$baseTrail#$skillPart"
+                else -> baseTrail
+            }.take(40)
             playerRef.update(
                 mapOf(
                     "posX" to posX.coerceIn(-490.0, 490.0),
@@ -406,6 +470,7 @@ class MultiplayerRepository(
                     "kills" to kills.coerceIn(0, 999).toLong(),
                     "alive" to alive,
                     "boosting" to boosting,
+                    "trailId" to packedTrail,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -452,7 +517,7 @@ class MultiplayerRepository(
                 val room = roomSnap.toObject(MultiplayerRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 if (room != null && uid in room.memberUids) {
                     val remaining = room.memberUids.filter { it != uid }
-                    if (remaining.isEmpty() && room.hostId == uid) {
+                    if (room.hostId == uid && (remaining.isEmpty() || room.status != "playing")) {
                         roomRef.delete().await()
                     } else if (remaining.isNotEmpty()) {
                         roomRef.update(

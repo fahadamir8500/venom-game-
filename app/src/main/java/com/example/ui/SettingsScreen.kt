@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.GraphicEq
@@ -60,7 +63,7 @@ fun SettingsScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(
-            modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.widthIn(max = 980.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
@@ -72,137 +75,171 @@ fun SettingsScreen(
             Text("GAME SETTINGS", style = MaterialTheme.typography.titleLarge)
         }
 
-        LazyColumn(
-            modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("AUDIO MIXER", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+        val audioCard: @Composable () -> Unit = {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("AUDIO MIXER", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Music Volume (${(settings.musicVolume * 100).toInt()}%)", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Slider(
-                            value = settings.musicVolume,
-                            onValueChange = onMusicVolumeChange,
-                            modifier = Modifier.testTag("music_volume_slider"),
-                        )
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Sound Effects (${(settings.sfxVolume * 100).toInt()}%)", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Slider(
-                            value = settings.sfxVolume,
-                            onValueChange = onSfxVolumeChange,
-                            modifier = Modifier.testTag("sfx_volume_slider"),
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Music Volume (${(settings.musicVolume * 100).toInt()}%)", style = MaterialTheme.typography.titleMedium)
                     }
+                    Slider(
+                        value = settings.musicVolume,
+                        onValueChange = onMusicVolumeChange,
+                        modifier = Modifier.testTag("music_volume_slider"),
+                    )
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sound Effects (${(settings.sfxVolume * 100).toInt()}%)", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Slider(
+                        value = settings.sfxVolume,
+                        onValueChange = onSfxVolumeChange,
+                        modifier = Modifier.testTag("sfx_volume_slider"),
+                    )
                 }
             }
+        }
 
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("3D GRAPHICS QUALITY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GraphicsQuality.entries.forEach { q ->
-                                val selected = settings.graphicsQuality == q
-                                Surface(
-                                    onClick = { onQualityChange(q) },
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("quality_${q.id}"),
-                                    shape = MaterialTheme.shapes.small,
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.5.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+        val graphicsCard: @Composable () -> Unit = {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("3D GRAPHICS QUALITY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GraphicsQuality.entries.forEach { q ->
+                            val selected = settings.graphicsQuality == q
+                            Surface(
+                                onClick = { onQualityChange(q) },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("quality_${q.id}"),
+                                shape = MaterialTheme.shapes.small,
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.5.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(q.displayName, style = MaterialTheme.typography.labelLarge)
-                                    }
+                                    Text(q.displayName, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
                     }
                 }
             }
+        }
 
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("AI OPPONENT DIFFICULTY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AiDifficulty.entries.forEach { diff ->
-                                val selected = settings.aiDifficulty == diff
-                                Surface(
-                                    onClick = { onDifficultyChange(diff) },
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("difficulty_${diff.id}"),
-                                    shape = MaterialTheme.shapes.small,
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.5.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+        val difficultyCard: @Composable () -> Unit = {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("AI OPPONENT DIFFICULTY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AiDifficulty.entries.forEach { diff ->
+                            val selected = settings.aiDifficulty == diff
+                            Surface(
+                                onClick = { onDifficultyChange(diff) },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("difficulty_${diff.id}"),
+                                shape = MaterialTheme.shapes.small,
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.5.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(diff.displayName, style = MaterialTheme.typography.labelMedium)
-                                    }
+                                    Text(diff.displayName, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                     }
                 }
             }
+        }
 
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("CONTROLS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Dynamic Floating Joystick", style = MaterialTheme.typography.titleMedium)
-                                Text("Joystick centers wherever your left thumb touches", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(
-                                checked = settings.floatingJoystick,
-                                onCheckedChange = onFloatingJoystickChange,
-                                modifier = Modifier.testTag("floating_joystick_switch"),
-                            )
+        val controlsCard: @Composable () -> Unit = {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("CONTROLS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Dynamic Floating Joystick", style = MaterialTheme.typography.titleMedium)
+                            Text("Joystick centers wherever your left thumb touches", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Tactile Haptics", style = MaterialTheme.typography.titleMedium)
-                                Text("Subtle vibration feedback on boost & pickups", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(
-                                checked = settings.hapticsEnabled,
-                                onCheckedChange = onHapticsChange,
-                                modifier = Modifier.testTag("haptics_switch"),
-                            )
-                        }
-                        Text(
-                            "Keyboard & Gamepad: Use WASD / Arrow Keys or analog stick to steer, Spacebar / A to Boost, and Esc to Pause.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Switch(
+                            checked = settings.floatingJoystick,
+                            onCheckedChange = onFloatingJoystickChange,
+                            modifier = Modifier.testTag("floating_joystick_switch"),
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Tactile Haptics", style = MaterialTheme.typography.titleMedium)
+                            Text("Subtle vibration feedback on boost & pickups", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = settings.hapticsEnabled,
+                            onCheckedChange = onHapticsChange,
+                            modifier = Modifier.testTag("haptics_switch"),
+                        )
+                    }
+                    Text(
+                        "Keyboard & Gamepad: Use WASD / Arrow Keys or analog stick to steer, Spacebar / A to Boost, and Esc to Pause.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val isLandscape = maxWidth > maxHeight && maxWidth >= 600.dp
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 980.dp)
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        audioCard()
+                        graphicsCard()
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        difficultyCard()
+                        controlsCard()
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item { audioCard() }
+                    item { graphicsCard() }
+                    item { difficultyCard() }
+                    item { controlsCard() }
                 }
             }
         }

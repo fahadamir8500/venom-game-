@@ -32,6 +32,7 @@ class LocalPlayerRepository(
                 highestLength = profile.highestLength,
                 totalVictories = profile.totalVictories,
                 equippedSkin = profile.equippedSkin,
+                equippedAvatar = profile.equippedAvatar,
             )
             // Include best historical runs + classic offline arena rivals for ranking comparison
             matches.take(5).forEachIndexed { idx, rec ->
@@ -74,6 +75,12 @@ class LocalPlayerRepository(
         require(cleaned.length >= 2) { "Name must be at least 2 characters" }
         val current = dao.getProfileOnce() ?: LocalProfileEntity()
         dao.upsertProfile(current.copy(displayName = cleaned))
+    }
+
+    suspend fun updateAvatar(avatarId: String): Result<Unit> = runCatching {
+        val resolved = com.example.model.AvatarCatalog.byId(avatarId).id
+        val current = dao.getProfileOnce() ?: LocalProfileEntity()
+        dao.upsertProfile(current.copy(equippedAvatar = resolved))
     }
 
     suspend fun recordMatchResult(
@@ -119,6 +126,15 @@ class LocalPlayerRepository(
         val updated = current.copy(totalCoins = current.totalCoins + safeAmount)
         dao.upsertProfile(updated)
         return updated.toUserProfile()
+    }
+
+    suspend fun spendCoins(amount: Long): Result<UserProfile> = runCatching {
+        val current = dao.getProfileOnce() ?: LocalProfileEntity()
+        val safeCost = amount.coerceAtLeast(0L)
+        check(current.totalCoins >= safeCost) { "Need ${safeCost - current.totalCoins} more coins" }
+        val updated = current.copy(totalCoins = (current.totalCoins - safeCost).coerceAtLeast(0L))
+        dao.upsertProfile(updated)
+        updated.toUserProfile()
     }
 
     suspend fun unlockAndEquipSkin(skinId: String): Result<Unit> = runCatching {
@@ -211,6 +227,7 @@ class LocalPlayerRepository(
                 equippedEye = cloud.equippedEye.ifBlank { current.equippedEye },
                 equippedAccessory = cloud.equippedAccessory.ifBlank { current.equippedAccessory },
                 equippedTrail = cloud.equippedTrail.ifBlank { current.equippedTrail },
+                equippedAvatar = cloud.equippedAvatar.ifBlank { current.equippedAvatar },
             )
         )
     }
@@ -232,6 +249,7 @@ class LocalPlayerRepository(
         equippedEye = equippedEye,
         equippedAccessory = equippedAccessory,
         equippedTrail = equippedTrail,
+        equippedAvatar = equippedAvatar.ifBlank { "viper" },
     )
 
     private fun parseCsv(csv: String): List<String> =

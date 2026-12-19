@@ -38,21 +38,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MilitaryTech
-import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -180,7 +177,8 @@ fun MainMenuScreen(
         )
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 580.dp
+            val isLandscape = maxWidth > maxHeight
+            val isLandscapeCompact = isLandscape && maxHeight < 480.dp
             val minViewportHeight = maxHeight
 
             val topHeaderBar: @Composable () -> Unit = {
@@ -197,6 +195,7 @@ fun MainMenuScreen(
                         border = BorderStroke(1.dp, Color(0xFF2D3F61)),
                         modifier = Modifier
                             .weight(1f, fill = false)
+                            .heightIn(min = 48.dp)
                             .padding(end = 8.dp)
                             .testTag("profile_header_button"),
                     ) {
@@ -204,24 +203,12 @@ fun MainMenuScreen(
                             modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFF00E5A3), Color(0xFF008F66))
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Person,
-                                    contentDescription = "Player profile",
-                                    tint = Color(0xFF061018),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                            PlayerAvatarImage(
+                                avatarId = profile?.equippedAvatar ?: "viper",
+                                size = 38.dp,
+                                borderColor = MaterialTheme.colorScheme.primary,
+                                borderWidth = 1.6.dp,
+                            )
                             Spacer(Modifier.width(9.dp))
                             Column {
                                 Text(
@@ -251,30 +238,28 @@ fun MainMenuScreen(
                     // Right Action Pills: Coins + Share + Settings
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Surface(
                             onClick = { onOpenScreen(AppScreen.SHOP) },
                             shape = RoundedCornerShape(18.dp),
                             color = Color(0xCC0C1322),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)),
-                            modifier = Modifier.testTag("coins_badge_button"),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("coins_badge_button"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    Icons.Filled.MonetizationOn,
-                                    contentDescription = "Coins",
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(19.dp),
-                                )
+                                GoldCoinEmblem(modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = "${profile?.totalCoins ?: 0}",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.tertiary,
+                                    maxLines = 1,
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Box(
@@ -338,14 +323,21 @@ fun MainMenuScreen(
                     modifier = Modifier
                         .widthIn(max = 420.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0x99080D18))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xCC091322),
+                                    Color(0xB3070D19),
+                                )
+                            )
+                        )
                         .border(
-                            1.dp,
+                            1.2.dp,
                             Brush.horizontalGradient(
                                 listOf(
-                                    Color.Transparent,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f),
+                                    MaterialTheme.colorScheme.primary.copy(alpha = playGlow * 0.85f),
+                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f),
                                 )
                             ),
                             RoundedCornerShape(22.dp),
@@ -357,14 +349,14 @@ fun MainMenuScreen(
                         .testTag("venom_logo_banner"),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF070B14),
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)),
-                        modifier = Modifier.size(if (compact) 48.dp else 58.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF060A13),
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)),
+                        modifier = Modifier.size(if (compact) 54.dp else 66.dp),
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_venom_logo),
-                            contentDescription = "Venom logo",
+                            contentDescription = "Venom dragon mascot logo",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -394,213 +386,37 @@ fun MainMenuScreen(
             }
 
             val commandDeck: @Composable (Modifier) -> Unit = { deckMod ->
-                Column(
-                    modifier = deckMod,
-                    verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 7.dp else 10.dp),
-                ) {
-                    // Compact Arena Selector Pills
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp),
-                    ) {
-                        items(ArenaTheme.entries, key = { it.id }) { arena ->
-                            val isSelected = selectedArena == arena
-                            val accent = Color(arena.accentHex)
-                            Surface(
-                                onClick = { onSelectArena(arena) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isSelected) accent.copy(alpha = 0.18f) else Color(0xBF0B1220),
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.75.dp else 1.dp,
-                                    color = if (isSelected) accent else Color(0xFF283856),
-                                ),
-                                modifier = Modifier
-                                    .height(if (isLandscapeCompact) 40.dp else 44.dp)
-                                    .testTag("arena_card_${arena.id}"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(accent)
-                                    )
-                                    Spacer(Modifier.width(7.dp))
-                                    Text(
-                                        text = arena.displayName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Compact Game Mode Selector Strip
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp),
-                    ) {
-                        items(singleModes, key = { it.id }) { mode ->
-                            val isSelected = selectedMode == mode
-                            val modeTag = when (mode) {
-                                GameMode.CLASSIC_SURVIVAL -> "SURVIVAL"
-                                GameMode.ARENA_BATTLE -> "2 MIN KNOCKOUT"
-                                GameMode.TIME_CHALLENGE -> "2 MIN RUSH"
-                                GameMode.ENDLESS -> "NO LIMIT"
-                                else -> ""
-                            }
-                            val modeIcon = when (mode) {
-                                GameMode.CLASSIC_SURVIVAL -> Icons.Filled.Whatshot
-                                GameMode.ARENA_BATTLE -> Icons.Filled.EmojiEvents
-                                GameMode.TIME_CHALLENGE -> Icons.Filled.Timer
-                                GameMode.ENDLESS -> Icons.Filled.AllInclusive
-                                else -> Icons.Filled.PlayArrow
-                            }
-                            Surface(
-                                onClick = { onSelectMode(mode) },
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (isSelected) Color(0xE00C2B27) else Color(0xCC0B1220),
-                                border = BorderStroke(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color(0xFF283856),
-                                ),
-                                modifier = Modifier
-                                    .width(152.dp)
-                                    .testTag("mode_card_${mode.id}"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = if (isLandscapeCompact) 7.dp else 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(
-                                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                                                else Color(0xFF152036)
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = modeIcon,
-                                            contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    Column {
-                                        Text(
-                                            text = mode.title,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = modeTag,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Glossy 3D Arcade PLAY CTA
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (isLandscapeCompact) 54.dp else 62.dp)
-                            .shadow(
-                                elevation = (10 * playGlow).dp,
-                                shape = RoundedCornerShape(20.dp),
-                                ambientColor = MaterialTheme.colorScheme.primary,
-                                spotColor = MaterialTheme.colorScheme.primary,
-                            )
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF007D58))
-                            .padding(bottom = 4.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color(0xFF2CFFBD),
-                                        Color(0xFF00D998),
-                                        Color(0xFF00AD78),
-                                    )
-                                )
-                            )
-                            .clickable(onClick = onPlayClick)
-                            .testTag("play_now_button"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = Color(0xFF041411),
-                                modifier = Modifier.size(28.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.play_now),
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontSize = if (isLandscapeCompact) 16.sp else 18.sp,
-                                        letterSpacing = 1.6.sp,
-                                    ),
-                                    color = Color(0xFF041411),
-                                )
-                                Text(
-                                    text = "${selectedMode.title.uppercase()} • ${selectedArena.displayName.uppercase()}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                    color = Color(0xCC041411),
-                                )
-                            }
-                        }
-                    }
-
-                    // Daily Reward Button: grants +100 coins once every 24 hours
+                val dailyRewardCard: @Composable (Modifier, Boolean) -> Unit = { cardMod, compact ->
                     Surface(
                         onClick = onClaimDailyReward,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (isDailyRewardReady) Color(0xE61F190A) else Color(0xCC0B1220),
                         border = BorderStroke(
-                            width = if (isDailyRewardReady) 1.75.dp else 1.dp,
+                            width = if (isDailyRewardReady) 1.6.dp else 1.dp,
                             color = if (isDailyRewardReady) {
                                 MaterialTheme.colorScheme.tertiary.copy(alpha = 0.9f)
                             } else {
                                 Color(0xFF2D3F61)
                             },
                         ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (isLandscapeCompact) 44.dp else 48.dp)
+                        modifier = cardMod
+                            .height(48.dp)
                             .testTag("daily_reward_button"),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = if (compact) 10.dp else 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(26.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(
                                             if (isDailyRewardReady) {
@@ -619,23 +435,29 @@ fun MainMenuScreen(
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = stringResource(R.string.daily_reward).uppercase(),
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = if (compact) 10.sp else 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
                                     color = if (isDailyRewardReady) {
                                         MaterialTheme.colorScheme.tertiary
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
 
+                            Spacer(Modifier.width(6.dp))
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(9.dp),
                                 color = if (isDailyRewardReady) {
                                     MaterialTheme.colorScheme.tertiary
                                 } else {
@@ -643,47 +465,44 @@ fun MainMenuScreen(
                                 },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (isDailyRewardReady) {
-                                        Icon(
-                                            Icons.Filled.MonetizationOn,
-                                            contentDescription = null,
-                                            tint = Color(0xFF1B1404),
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(Modifier.width(4.dp))
+                                        GoldCoinEmblem(modifier = Modifier.size(13.dp))
+                                        Spacer(Modifier.width(3.dp))
                                         Text(
-                                            text = "+100 COINS",
+                                            text = if (compact) "+100" else "+100 COINS",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = Color(0xFF1B1404),
+                                            maxLines = 1,
                                         )
                                     } else {
                                         Text(
                                             text = "${remainingHours}H ${remainingMinutes}M",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
                                         )
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    // Multiplayer Arena Button
+                val multiplayerCard: @Composable (Modifier, Boolean) -> Unit = { cardMod, compact ->
                     Surface(
                         onClick = { onOpenScreen(AppScreen.MULTIPLAYER) },
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = Color(0xD90A1829),
                         border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (isLandscapeCompact) 44.dp else 50.dp)
+                        modifier = cardMod
+                            .height(48.dp)
                             .testTag("multiplayer_button"),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
@@ -691,27 +510,258 @@ fun MainMenuScreen(
                                 Icons.Filled.Bluetooth,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(19.dp),
+                                modifier = Modifier.size(16.dp),
                             )
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(3.dp))
                             Icon(
                                 Icons.Filled.Groups,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(21.dp),
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "BLUETOOTH & ONLINE MULTIPLAYER",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = if (compact) "MULTIPLAYER" else "MULTIPLAYER • 20-SNAKE ROYALE",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = if (compact) 11.sp else 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
                                 color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                }
 
-                    // Bottom Studio Navigation Dock
+                Column(
+                    modifier = deckMod,
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 6.dp else 8.dp),
+                ) {
+                    // Wide Stage Selector Cards (no clipped titles)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                    ) {
+                        items(ArenaTheme.entries, key = { it.id }) { arena ->
+                            val isSelected = selectedArena == arena
+                            val accent = Color(arena.accentHex)
+                            val stageFeature = when (arena) {
+                                ArenaTheme.CLASSIC_DARK -> "Obsidian Arena"
+                                ArenaTheme.NEON -> "Plasma Circuit"
+                                ArenaTheme.JUNGLE -> "Emerald Wilds"
+                                ArenaTheme.GOLDEN -> "Golden Sanctum"
+                                ArenaTheme.SPACE -> "Astral Void"
+                                ArenaTheme.ARCTIC -> "Frozen Citadel"
+                            }
+                            Surface(
+                                onClick = { onSelectArena(arena) },
+                                shape = RoundedCornerShape(15.dp),
+                                color = if (isSelected) accent.copy(alpha = 0.22f) else Color(0xCC0B1220),
+                                border = BorderStroke(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) accent else Color(0xFF283856),
+                                ),
+                                modifier = Modifier
+                                    .widthIn(min = if (isLandscapeCompact) 154.dp else 166.dp)
+                                    .height(if (isLandscapeCompact) 48.dp else 54.dp)
+                                    .testTag("arena_card_${arena.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(
+                                                    accent.copy(alpha = if (isSelected) 0.16f else 0.06f),
+                                                    Color.Transparent,
+                                                )
+                                            )
+                                        )
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(accent.copy(alpha = 0.18f))
+                                            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(9.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        StageEmblemIcon(
+                                            theme = arena,
+                                            accent = accent,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = arena.displayName,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                            color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                        Text(
+                                            text = stageFeature,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Wide Game Mode Selector Strip (no clipped titles)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                    ) {
+                        items(singleModes, key = { it.id }) { mode ->
+                            val isSelected = selectedMode == mode
+                            val modeTag = when (mode) {
+                                GameMode.CLASSIC_SURVIVAL -> "SURVIVAL"
+                                GameMode.ARENA_BATTLE -> "SHRINKING RING"
+                                GameMode.TIME_CHALLENGE -> "2 MIN RUSH"
+                                GameMode.ENDLESS -> "NO LIMIT"
+                                else -> ""
+                            }
+                            Surface(
+                                onClick = { onSelectMode(mode) },
+                                shape = RoundedCornerShape(15.dp),
+                                color = if (isSelected) Color(0xE00C2B27) else Color(0xCC0B1220),
+                                border = BorderStroke(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color(0xFF283856),
+                                ),
+                                modifier = Modifier
+                                    .widthIn(min = 158.dp)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("mode_card_${mode.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                                else Color(0xFF152036)
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        ModeEmblemIcon(
+                                            mode = mode,
+                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = mode.title,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                        Text(
+                                            text = modeTag,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Glossy 3D Arcade PLAY CTA (clickable spans full button bounds)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (isLandscapeCompact) 48.dp else 56.dp)
+                            .shadow(
+                                elevation = (10 * playGlow).dp,
+                                shape = RoundedCornerShape(18.dp),
+                                ambientColor = MaterialTheme.colorScheme.primary,
+                                spotColor = MaterialTheme.colorScheme.primary,
+                            )
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF007D58))
+                            .clickable(onClick = onPlayClick)
+                            .padding(bottom = 3.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color(0xFF2CFFBD),
+                                        Color(0xFF00D998),
+                                        Color(0xFF00AD78),
+                                    )
+                                )
+                            )
+                            .testTag("play_now_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = Color(0xFF041411),
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.play_now),
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = if (isLandscapeCompact) 15.sp else 17.sp,
+                                        letterSpacing = 1.5.sp,
+                                    ),
+                                    color = Color(0xFF041411),
+                                )
+                                Text(
+                                    text = "${selectedMode.title.uppercase()} • ${selectedArena.displayName.uppercase()}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                    color = Color(0xCC041411),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    // Daily Reward + Multiplayer Row (compact side-by-side on landscape so full deck fits cleanly)
+                    if (isLandscape) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            dailyRewardCard(Modifier.weight(1f), true)
+                            multiplayerCard(Modifier.weight(1f), true)
+                        }
+                    } else {
+                        dailyRewardCard(Modifier.fillMaxWidth(), false)
+                        multiplayerCard(Modifier.fillMaxWidth(), false)
+                    }
+
+                    // 5-Icon Bottom Studio Navigation Dock: Shop | Skins | Skills | Ranks | Invite
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = Color(0xD90B111F),
                         border = BorderStroke(1.dp, Color(0xFF283856)),
                         modifier = Modifier.fillMaxWidth(),
@@ -719,8 +769,8 @@ fun MainMenuScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             MenuDockItem(
                                 icon = Icons.Filled.ShoppingBag,
@@ -735,6 +785,13 @@ fun MainMenuScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f).testTag("customize_nav_button"),
                                 onClick = { onOpenShop(1) },
+                            )
+                            MenuDockItem(
+                                icon = Icons.Filled.AutoAwesome,
+                                label = "Skills",
+                                tint = Color(0xFFFFB74D),
+                                modifier = Modifier.weight(1f).testTag("skills_nav_button"),
+                                onClick = { onOpenScreen(AppScreen.SKILLS) },
                             )
                             MenuDockItem(
                                 icon = Icons.Filled.EmojiEvents,
@@ -755,33 +812,39 @@ fun MainMenuScreen(
                 }
             }
 
-            if (isLandscapeCompact) {
+            if (isLandscape) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     topHeaderBar()
                     Row(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            modifier = Modifier.weight(0.46f).fillMaxHeight(),
+                            modifier = Modifier.weight(0.39f).fillMaxHeight(),
                             contentAlignment = Alignment.TopStart,
                         ) {
-                            logoEmblem(true)
+                            logoEmblem(isLandscapeCompact)
                         }
-                        Column(
-                            modifier = Modifier
-                                .weight(0.54f)
-                                .verticalScroll(rememberScrollState()),
+                        Box(
+                            modifier = Modifier.weight(0.61f).fillMaxHeight(),
+                            contentAlignment = Alignment.CenterEnd,
                         ) {
-                            commandDeck(Modifier.fillMaxWidth())
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 560.dp)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                commandDeck(Modifier.fillMaxWidth())
+                            }
                         }
                     }
                 }
@@ -828,9 +891,10 @@ private fun MenuDockItem(
 ) {
     Column(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 7.dp),
+            .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

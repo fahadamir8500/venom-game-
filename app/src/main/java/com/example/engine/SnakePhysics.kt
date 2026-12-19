@@ -1,11 +1,15 @@
 package com.example.engine
 
 import com.example.model.AiDifficulty
+import com.example.model.ArenaObstacle
 import com.example.model.ArenaTheme
 import com.example.model.CosmeticCatalog
 import com.example.model.FoodType
 import com.example.model.GameMode
 import com.example.model.RoomPlayer
+import com.example.model.SkillCatalog
+import com.example.model.SkillType
+import com.example.model.SnakeSkin
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -31,6 +35,8 @@ class SnakeEntity(
     var name: String,
     val isPlayer: Boolean,
     var isRemoteMultiplayer: Boolean = false,
+    var isHumanOpponent: Boolean = false,
+    var isBoss: Boolean = false,
     var skinId: String,
     var eyeId: String,
     var accessoryId: String,
@@ -55,13 +61,30 @@ class SnakeEntity(
     var boostParticleAccum: Float = 0f
     var aiDecisionTimer: Float = 0f
 
-    // For remote multiplayer smooth interpolation
+    // Human-only active skills state (bots never populate or activate these)
+    var heldSkill: SkillType? = null
+    var activeSkillId: String = ""
+    var activeSkillTimer: Float = 0f
+    var activeSkillPower: Float = 1f
+    val skillCooldowns: FloatArray = FloatArray(SkillType.entries.size) { 0f }
+
+    // For remote multiplayer smooth interpolation & dead-reckoning
     var remoteTargetX: Float = 0f
     var remoteTargetZ: Float = 0f
     var remoteTargetAngle: Float = 0f
+    var remoteTimeSinceUpdate: Float = 0f
 
     val bodyRadius: Float
-        get() = (0.56f + (mass * 0.0085f)).coerceIn(0.56f, 1.15f)
+        get() {
+            val scale = if (isBoss) 1.38f else 1f
+            val fatScale = if (activeSkillId == SkillType.FAT.id && (activeSkillTimer > 0f || isRemoteMultiplayer)) {
+                activeSkillPower.coerceIn(1.30f, 1.85f)
+            } else {
+                1f
+            }
+            val maxR = (if (isBoss) 1.56f else 1.15f) * fatScale
+            return ((0.56f + (mass * 0.0085f)) * scale * fatScale).coerceIn(0.56f, maxR)
+        }
 
     val segmentCount: Int
         get() = (7 + (mass * 1.15f).toInt()).coerceIn(7, 220)
@@ -113,15 +136,55 @@ class SnakeEntity(
         bankAngleDeg = 0f
         boostDropAccum = 0f
         boostParticleAccum = 0f
+        heldSkill = null
+        activeSkillId = ""
+        activeSkillTimer = 0f
+        activeSkillPower = 1f
+        skillCooldowns.fill(0f)
         remoteTargetX = x
         remoteTargetZ = z
         remoteTargetAngle = initialAngle
+        remoteTimeSinceUpdate = 0f
 
         recyclePathHistory()
         totalArc = 0f
         val segs = segmentCount
         val spacing = bodyRadius * 0.88f
         // Seed initial spine behind the head so the snake never starts collapsed
+        for (i in segs downTo 0) {
+            val d = i * spacing
+            val px = x - cos(initialAngle) * d
+            val pz = z - sin(initialAngle) * d
+            val arc = (segs - i) * spacing
+            pathHistory.addLast(obtainPathNode(px, pz, arc))
+            totalArc = arc
+        }
+        rebuildSegments(0f)
+    }
+
+    fun respawnAtPreservingStats(x: Float, z: Float, initialAngle: Float) {
+        headX = x
+        headZ = z
+        angle = initialAngle
+        targetAngle = initialAngle
+        speed = 6.6f
+        alive = true
+        boosting = false
+        wantsBoost = false
+        invulnTimer = 3.0f
+        growPulse = 0.6f
+        bankAngleDeg = 0f
+        boostDropAccum = 0f
+        boostParticleAccum = 0f
+        remoteTargetX = x
+        remoteTargetZ = z
+        remoteTargetAngle = initialAngle
+        remoteTimeSinceUpdate = 0f
+
+        recyclePathHistory()
+        totalArc = 0f
+        val segs = segmentCount
+        val spacing = bodyRadius * 0.88f
         for (i in segs downTo 0) {
             val d = i * spacing
             val px = x - cos(initialAngle) * d
@@ -236,6 +299,26 @@ class FoodEntity(
     var customRgb: FloatArray? = null,
 )
 
+class SkillPickupEntity(
+    val id: Int,
+    var skill: SkillType,
+    var x: Float,
+    var z: Float,
+    var active: Boolean = true,
+    var respawnTimer: Float = 0f,
+    var bobPhase: Float = 0f,
+    var claimEpoch: Int = 0,
+)
+
+data class SkillPickupSyncState(
+    val id: Int,
+    val skillId: String,
+    val x: Float,
+    val z: Float,
+    val active: Boolean,
+    val epoch: Int,
+)
+
 class Particle3D(
     var x: Float = 0f,
     var y: Float = 0f,
@@ -266,6 +349,7 @@ data class MinimapDot(
     val isPlayer: Boolean,
     val isRareFood: Boolean,
     val colorArgb: Long,
+    val isObstacle: Boolean = false,
 )
 
 data class MatchResultSummary(
@@ -280,6 +364,16 @@ data class MatchResultSummary(
     val reason: String,
 )
 
+data class SkillHudSlot(
+    val skill: SkillType,
+    val level: Int,
+    val isActive: Boolean,
+    val activeRemainingSec: Float,
+    val activeDurationSec: Float,
+    val cooldownRemainingSec: Float,
+    val cooldownTotalSec: Float,
+)
+
 data class ArenaHudSnapshot(
     val score: Int = 0,
     val length: Int = 10,
@@ -288,6 +382,8 @@ data class ArenaHudSnapshot(
     val kills: Int = 0,
     val playerRank: Int = 1,
     val totalSnakes: Int = 1,
+    val aliveCount: Int = 1,
+    val totalContenders: Int = 1,
     val leaderboard: List<LiveRankEntry> = emptyList(),
     val minimapDots: List<MinimapDot> = emptyList(),
     val boostFraction: Float = 1f,
@@ -301,6 +397,33 @@ data class ArenaHudSnapshot(
     val playerAngle: Float = 0f,
     val playerAlive: Boolean = true,
     val killFeedText: String? = null,
+    val isSpectating: Boolean = false,
+    val spectatedName: String? = null,
+    val spectatedScore: Int = 0,
+    val spectatedLength: Int = 10,
+    val spectatedIsHuman: Boolean = false,
+    val bossName: String? = null,
+    val bossSkinId: String? = null,
+    val bossAlive: Boolean = false,
+    val bossScore: Int = 0,
+    val bossRank: Int = 0,
+    val bossScreenNormX: Float = 0.5f,
+    val bossScreenNormY: Float = 0.5f,
+    val bossOnScreen: Boolean = false,
+    val bossSlayerUid: String? = null,
+    val bossSlayerAlive: Boolean = false,
+    val bossBadgeIsSlayer: Boolean = false,
+    val nearestBossDist: Float = Float.MAX_VALUE,
+    val effectiveArenaRadius: Float = 124f,
+    val activeSkillId: String = "",
+    val activeSkillRemainingSec: Float = 0f,
+    val activeSkillDurationSec: Float = 0f,
+    val heldSkill: SkillType? = null,
+    val heldSkillLevel: Int = 1,
+    val skillCooldownRemainingSec: Float = 0f,
+    val skillCooldownTotalSec: Float = 0f,
+    val lastPickupClaimToken: String = "",
+    val playerSkills: List<SkillHudSlot> = emptyList(),
 )
 
 interface GameSoundCallbacks {
@@ -308,43 +431,84 @@ interface GameSoundCallbacks {
     fun onCoinPickup()
     fun onElimination(isPlayer: Boolean)
     fun onVictory()
+    fun onBossIntro() {}
+    fun onSkillPickedUp(skill: SkillType) {}
+    fun onSkillActivated(skill: SkillType) {}
+    fun onShieldBreak() {}
 }
 
 class ArenaSimulation(
-    val arenaRadius: Float = 62f,
+    val arenaRadius: Float = 124f,
 ) {
     private val botNames = listOf(
         "ApexViper", "CyberBoa", "NeonFang", "TitanCobra", "ShadowAdder",
         "SolarSerpent", "FrostMamba", "GoldPython", "VenomStrike", "NovaKrait",
-        "VortexHydra", "PixelTaipan", "CrimsonRacer", "ObsidianWyrm"
+        "VortexHydra", "PixelTaipan", "CrimsonRacer", "ObsidianWyrm", "PlasmaBasilisk",
+        "FrostViper", "MagmaScale", "ToxicMamba", "AstralSidewinder", "IronCobra"
     )
 
     val snakes = ArrayList<SnakeEntity>(24)
-    val foods = ArrayList<FoodEntity>(260)
+    val foods = ArrayList<FoodEntity>(340)
     val particles = ArrayList<Particle3D>(320)
+    val skillPickups = ArrayList<SkillPickupEntity>(PICKUP_POOL_SIZE)
 
-    private val foodPool = ArrayDeque<FoodEntity>(260)
+    private val foodPool = ArrayDeque<FoodEntity>(340)
     private val particlePool = ArrayDeque<Particle3D>(320)
     private val activeRemoteUids = HashSet<String>(16)
+    private val activeBotUids = HashSet<String>(24)
+    private val eliminatedUids = HashSet<String>(32)
+    private val remoteProcessedClaims = HashMap<String, String>(16)
     private val rankedBuffer = ArrayList<SnakeEntity>(24)
     private val aiDecisionScratch = AiDecision()
 
-    var arenaTheme: ArenaTheme = ArenaTheme.CLASSIC_DARK
-    var gameMode: GameMode = GameMode.CLASSIC_SURVIVAL
-    var aiDifficulty: AiDifficulty = AiDifficulty.NORMAL
-    var timeSec: Float = 0f
-    var matchElapsedSec: Float = 0f
-    var matchEnded: Boolean = false
-    var isShowcaseMode: Boolean = true
-    var isPaused: Boolean = false
+    @Volatile var arenaTheme: ArenaTheme = ArenaTheme.CLASSIC_DARK
+    @Volatile var currentObstacles: List<ArenaObstacle> = emptyList()
+        private set
+    @Volatile var gameMode: GameMode = GameMode.CLASSIC_SURVIVAL
+    @Volatile var aiDifficulty: AiDifficulty = AiDifficulty.NORMAL
+    @Volatile var timeSec: Float = 0f
+    @Volatile var matchElapsedSec: Float = 0f
+    @Volatile var matchEnded: Boolean = false
+    @Volatile var isShowcaseMode: Boolean = true
+    @Volatile var isPaused: Boolean = false
+    @Volatile var isSpectating: Boolean = false
+        private set
+    @Volatile var spectatedSnakeUid: String? = null
+        private set
 
     private var nextEntityId = 1
     private var nextFoodId = 1
     private var playerId = -1
     private var maxPlayerLength = 10
-    private var lastEndResult: MatchResultSummary? = null
+    private var frozenPlayerRank: Int? = null
+    private var localEliminationReason: String? = null
+    @Volatile var lastEndResult: MatchResultSummary? = null
+        private set
+    @Volatile var victoryDanceTime: Float = 0f
+        private set
     private var killFeedText: String? = null
     private var killFeedTimer: Float = 0f
+    var lastBossSkinId: String? = null
+        private set
+    @Volatile var playerSkillLevels: Map<SkillType, Int> = emptyMap()
+    private var authorityPickupsHost: Boolean = true
+    private var pickupDeterministicSeed: Long? = null
+    private var localPickupClaimToken: String = ""
+    val effectiveArenaRadius: Float
+        get() {
+            if (isShowcaseMode || gameMode != GameMode.ARENA_BATTLE) return arenaRadius
+            val shrink = ((matchElapsedSec - 16f) * 0.34f).coerceIn(0f, arenaRadius * 0.42f)
+            return (arenaRadius - shrink).coerceAtLeast(36f)
+        }
+
+    // Screen-space projection for floating BOSS badge updated by GL renderer
+    @Volatile var bossScreenNormX: Float = 0.5f
+    @Volatile var bossScreenNormY: Float = 0.5f
+    @Volatile var bossOnScreen: Boolean = false
+    @Volatile var btEndlessMode: Boolean = false
+    @Volatile var bossSlayerUid: String? = null
+    @Volatile var bossBadgeIsSlayer: Boolean = false
+    @Volatile var nearestBossDist: Float = Float.MAX_VALUE
 
     // Input state written from UI thread
     @Volatile var steerAngleInput: Float? = null
@@ -354,6 +518,66 @@ class ArenaSimulation(
 
     init {
         startShowcase(ArenaTheme.CLASSIC_DARK)
+    }
+
+    @Synchronized
+    fun triggerHeldSkill(): Boolean {
+        val player = snakes.firstOrNull {
+            it.id == playerId && it.isPlayer && !it.isRemoteMultiplayer && it.alive
+        } ?: return false
+        val held = player.heldSkill ?: return false
+        return triggerPlayerSkill(held)
+    }
+
+    @Synchronized
+    fun triggerPlayerSkill(skill: SkillType): Boolean {
+        if (isShowcaseMode || matchEnded || isPaused || isSpectating) return false
+        val player = snakes.firstOrNull {
+            it.id == playerId && it.isPlayer && !it.isRemoteMultiplayer && it.alive
+        } ?: return false
+        if (player.heldSkill != skill) return false
+        if (player.activeSkillTimer > 0.05f) return false
+        val cdIdx = skill.ordinal
+        if (player.skillCooldowns[cdIdx] > 0.01f) return false
+
+        val level = (playerSkillLevels[skill] ?: 1).coerceIn(1, SkillCatalog.MAX_LEVEL)
+        val stats = SkillCatalog.statsFor(skill, level)
+        player.heldSkill = null
+        player.activeSkillId = skill.id
+        player.activeSkillTimer = stats.durationSec
+        player.activeSkillPower = stats.powerMultiplier
+        player.skillCooldowns[cdIdx] = stats.cooldownSec
+        if (skill == SkillType.HEALING) {
+            player.mass = (player.mass + stats.powerMultiplier * 2.5f).coerceAtMost(210f)
+            player.growPulse = 1f
+            player.invulnTimer = max(player.invulnTimer, 0.55f)
+            maxPlayerLength = max(maxPlayerLength, player.displayLength)
+        }
+        soundCallbacks?.onSkillActivated(skill)
+        killFeedText = if (skill == SkillType.HEALING) {
+            "HEALED! +MASS BOOST"
+        } else {
+            "${skill.shortLabel.uppercase()} ACTIVATED!"
+        }
+        killFeedTimer = 1.7f
+        repeat(16) {
+            val a = Random.nextFloat() * Math3D.TWO_PI
+            val spd = 2.5f + Random.nextFloat() * 5.5f
+            spawnParticle(
+                x = player.headX,
+                y = 0.9f,
+                z = player.headZ,
+                vx = cos(a) * spd,
+                vy = 2.0f + Random.nextFloat() * 3.0f,
+                vz = sin(a) * spd,
+                maxLife = 0.55f,
+                size = 0.22f,
+                r = skill.accentRgb[0],
+                g = skill.accentRgb[1],
+                b = skill.accentRgb[2],
+            )
+        }
+        return true
     }
 
     private fun obtainFood(type: FoodType, x: Float, z: Float, customRgb: FloatArray? = null): FoodEntity {
@@ -385,7 +609,7 @@ class ArenaSimulation(
 
     private fun recycleAllFoods() {
         for (i in foods.indices) {
-            if (foodPool.size < 280) foodPool.addLast(foods[i])
+            if (foodPool.size < 360) foodPool.addLast(foods[i])
         }
         foods.clear()
     }
@@ -400,15 +624,29 @@ class ArenaSimulation(
     @Synchronized
     fun startShowcase(theme: ArenaTheme) {
         arenaTheme = theme
+        currentObstacles = theme.obstaclesForRadius(arenaRadius)
         isShowcaseMode = true
         isPaused = false
         matchEnded = false
+        isSpectating = false
+        spectatedSnakeUid = null
+        frozenPlayerRank = null
+        localEliminationReason = null
         lastEndResult = null
+        victoryDanceTime = 0f
+        bossOnScreen = false
+        bossSlayerUid = null
+        bossBadgeIsSlayer = false
+        nearestBossDist = Float.MAX_VALUE
         timeSec = 0f
         matchElapsedSec = 0f
         killFeedText = null
         killFeedTimer = 0f
+        localPickupClaimToken = ""
+        remoteProcessedClaims.clear()
+        eliminatedUids.clear()
         snakes.clear()
+        skillPickups.clear()
         recycleAllFoods()
         recycleAllParticles()
         playerId = -1
@@ -432,23 +670,51 @@ class ArenaSimulation(
         trailId: String,
         remotePlayers: List<RoomPlayer> = emptyList(),
         fillWithBots: Boolean = true,
+        spawnBotsLocally: Boolean = true,
+        matchSeed: Long? = null,
+        btEndlessMode: Boolean = false,
     ) {
         gameMode = mode
+        this.btEndlessMode = mode == GameMode.BLUETOOTH_MULTIPLAYER && btEndlessMode
         arenaTheme = theme
+        currentObstacles = theme.obstaclesForRadius(arenaRadius)
         aiDifficulty = difficulty
         isShowcaseMode = false
         isPaused = false
         matchEnded = false
+        isSpectating = false
+        spectatedSnakeUid = null
+        frozenPlayerRank = null
+        localEliminationReason = null
         lastEndResult = null
+        victoryDanceTime = 0f
         killFeedText = null
         killFeedTimer = 0f
+        bossOnScreen = false
+        bossSlayerUid = null
+        bossBadgeIsSlayer = false
+        nearestBossDist = Float.MAX_VALUE
         timeSec = 0f
         matchElapsedSec = 0f
         steerAngleInput = null
         boostInputHeld = false
+        authorityPickupsHost = spawnBotsLocally || mode != GameMode.BLUETOOTH_MULTIPLAYER
+        pickupDeterministicSeed = matchSeed
+        localPickupClaimToken = ""
+        remoteProcessedClaims.clear()
+        eliminatedUids.clear()
         snakes.clear()
+        skillPickups.clear()
         recycleAllFoods()
         recycleAllParticles()
+
+        val sortedAllUids = if (mode.isMultiplayer) {
+            (remotePlayers.map { it.userId } + playerUid).distinct().sorted()
+        } else {
+            listOf(playerUid)
+        }
+        val localSlot = sortedAllUids.indexOf(playerUid).coerceAtLeast(0)
+        val totalHumanSlots = sortedAllUids.size.coerceAtLeast(1)
 
         val player = SnakeEntity(
             id = nextEntityId++,
@@ -456,14 +722,20 @@ class ArenaSimulation(
             name = playerName,
             isPlayer = true,
             isRemoteMultiplayer = false,
+            isHumanOpponent = false,
             skinId = skinId,
             eyeId = eyeId,
             accessoryId = accessoryId,
             trailId = trailId,
         )
-        val spawnAng = Random.nextFloat() * Math3D.TWO_PI
-        val spawnDist = if (mode.isMultiplayer) 16f else 8f
-        player.resetAt(cos(spawnAng) * spawnDist, sin(spawnAng) * spawnDist, spawnAng + PI.toFloat(), 5.0f)
+        val (px, pz, pAng) = if (mode.isMultiplayer) {
+            computeMultiplayerRingSpawn(localSlot, totalHumanSlots)
+        } else {
+            val spawnAng = Random.nextFloat() * Math3D.TWO_PI
+            val spot = findSafeSpawnSpot(minRadius = 4f, maxRadius = minOf(12f, arenaRadius * 0.25f))
+            Triple(spot.first, spot.second, spawnAng + PI.toFloat())
+        }
+        player.resetAt(px, pz, pAng, 5.0f)
         playerId = player.id
         maxPlayerLength = player.displayLength
         snakes.add(player)
@@ -471,44 +743,75 @@ class ArenaSimulation(
         if (mode.isMultiplayer) {
             for (rp in remotePlayers) {
                 if (rp.userId == playerUid) continue
+                val remoteSlot = sortedAllUids.indexOf(rp.userId).coerceAtLeast(0)
+                val fallback = computeMultiplayerRingSpawn(remoteSlot, totalHumanSlots)
+                val useProvided = kotlin.math.abs(rp.posX) > 0.25 || kotlin.math.abs(rp.posZ) > 0.25
+                val rx = if (useProvided) rp.posX.toFloat() else fallback.first
+                val rz = if (useProvided) rp.posZ.toFloat() else fallback.second
+                val rAng = if (useProvided) rp.angle.toFloat() else fallback.third
                 val remote = SnakeEntity(
                     id = nextEntityId++,
                     uid = rp.userId,
                     name = rp.displayName,
                     isPlayer = false,
                     isRemoteMultiplayer = true,
+                    isHumanOpponent = true,
                     skinId = rp.skinId,
                     eyeId = rp.eyeId,
                     accessoryId = rp.accessoryId,
-                    trailId = rp.trailId,
+                    trailId = rp.resolvedTrailId(),
                 )
-                remote.resetAt(rp.posX.toFloat(), rp.posZ.toFloat(), rp.angle.toFloat(), 5.0f)
+                remote.activeSkillId = rp.resolvedActiveSkill()
+                remote.activeSkillTimer = if (remote.activeSkillId.isNotBlank()) 1f else 0f
+                remote.activeSkillPower = if (remote.activeSkillId == SkillType.FAT.id) 1.48f else 1f
+                remote.resetAt(rx, rz, rAng, 5.0f)
                 remote.score = rp.score.toInt()
                 remote.kills = rp.kills.toInt()
-                remote.alive = rp.alive
+                remote.alive = true // Every contender begins alive cleanly on match start
                 snakes.add(remote)
             }
             val targetCount = when {
-                mode == GameMode.MULTIPLAYER_BATTLE -> 6
-                mode == GameMode.BLUETOOTH_MULTIPLAYER && fillWithBots -> 6
+                mode == GameMode.MULTIPLAYER_BATTLE || mode == GameMode.PRIVATE_ROOM -> 20
+                mode == GameMode.BLUETOOTH_MULTIPLAYER && (fillWithBots || this.btEndlessMode) -> 20
                 else -> 0
             }
-            var botIdx = 0
-            while (snakes.size < targetCount) {
-                spawnAiSnake(botIdx++)
+            if (spawnBotsLocally && targetCount > snakes.size) {
+                spawnBossSnake()
+                var botIdx = 0
+                while (snakes.size < targetCount) {
+                    spawnAiSnake(botIdx++)
+                }
             }
         } else {
             val botCount = when (mode) {
-                GameMode.ARENA_BATTLE -> 10
+                GameMode.ARENA_BATTLE -> 14
                 GameMode.TIME_CHALLENGE -> 9
                 GameMode.ENDLESS -> 11
                 else -> 12
             }
-            repeat(botCount) { idx ->
+            spawnBossSnake()
+            repeat(botCount - 1) { idx ->
                 spawnAiSnake(idx)
             }
         }
+        if (snakes.any { it.isBoss }) {
+            soundCallbacks?.onBossIntro()
+        }
+        spawnInitialSkillPickups(matchSeed)
         maintainFoodSupply()
+    }
+
+    private fun computeMultiplayerRingSpawn(slotIndex: Int, totalSlots: Int): Triple<Float, Float, Float> {
+        val ringR = (arenaRadius * 0.30f).coerceIn(10f, 38f)
+        val angle = (slotIndex.toFloat() / max(1, totalSlots)) * Math3D.TWO_PI
+        var x = cos(angle) * ringR
+        var z = sin(angle) * ringR
+        if (isInsideObstacle(x, z, 3.2f)) {
+            val shiftedAng = angle + 0.28f
+            x = cos(shiftedAng) * (ringR + 4f)
+            z = sin(shiftedAng) * (ringR + 4f)
+        }
+        return Triple(x, z, Math3D.normalizeAngle(angle + PI.toFloat()))
     }
 
     @Synchronized
@@ -522,54 +825,495 @@ class ArenaSimulation(
             var entity: SnakeEntity? = null
             for (sIdx in snakes.indices) {
                 val cand = snakes[sIdx]
-                if (cand.uid == rp.userId && cand.isRemoteMultiplayer) {
+                if (cand.uid == rp.userId && cand.isHumanOpponent) {
                     entity = cand
                     break
                 }
             }
             if (entity == null) {
+                if (rp.userId in eliminatedUids) continue
                 entity = SnakeEntity(
                     id = nextEntityId++,
                     uid = rp.userId,
                     name = rp.displayName,
                     isPlayer = false,
                     isRemoteMultiplayer = true,
+                    isHumanOpponent = true,
                     skinId = rp.skinId,
                     eyeId = rp.eyeId,
                     accessoryId = rp.accessoryId,
-                    trailId = rp.trailId,
+                    trailId = rp.resolvedTrailId(),
                 )
                 entity.resetAt(rp.posX.toFloat(), rp.posZ.toFloat(), rp.angle.toFloat(), 5.0f)
                 snakes.add(entity)
+            }
+            if (rp.userId in eliminatedUids) {
+                entity.alive = false
+                continue
             }
             entity.name = rp.displayName
             entity.skinId = rp.skinId
             entity.eyeId = rp.eyeId
             entity.accessoryId = rp.accessoryId
-            entity.trailId = rp.trailId
-            entity.remoteTargetX = rp.posX.toFloat()
-            entity.remoteTargetZ = rp.posZ.toFloat()
-            entity.remoteTargetAngle = rp.angle.toFloat()
+            entity.trailId = rp.resolvedTrailId()
+            val remoteSkill = rp.resolvedActiveSkill()
+            entity.activeSkillId = remoteSkill
+            entity.activeSkillTimer = if (remoteSkill.isNotBlank()) 1f else 0f
+            entity.activeSkillPower = if (remoteSkill == SkillType.FAT.id) 1.48f else 1f
+            val rx = rp.posX.toFloat()
+            val rz = rp.posZ.toFloat()
+            val rAng = rp.angle.toFloat()
+            // Snap cleanly during spawn window or after packet-loss teleport (>16 units)
+            val jumpDist = Math3D.dist(entity.headX - rx, entity.headZ - rz)
+            if (((matchElapsedSec < 1.2f && jumpDist > 7f) || jumpDist > 16f) && rp.alive) {
+                entity.resetAt(rx, rz, rAng, entity.mass)
+            }
+            entity.remoteTargetX = rx
+            entity.remoteTargetZ = rz
+            entity.remoteTargetAngle = rAng
+            entity.remoteTimeSinceUpdate = 0f
             entity.mass = ((rp.length - 10L).coerceAtLeast(10L) / 2.2f).coerceIn(4f, 180f)
             entity.score = rp.score.toInt()
             entity.kills = rp.kills.toInt()
             entity.boosting = rp.boosting
+            val claim = rp.resolvedPickupClaim()
+            if (claim != null) {
+                val claimKey = "${claim.first}:${claim.second}"
+                if (remoteProcessedClaims[rp.userId] != claimKey) {
+                    remoteProcessedClaims[rp.userId] = claimKey
+                    applyHostPickupClaim(claim.first, claim.second)
+                }
+            }
             if (entity.alive && !rp.alive) {
                 killSnake(entity, null, "Eliminated in arena")
-            } else if (!entity.alive && rp.alive) {
-                entity.resetAt(rp.posX.toFloat(), rp.posZ.toFloat(), rp.angle.toFloat(), entity.mass)
             }
         }
         for (idx in snakes.size - 1 downTo 0) {
             val s = snakes[idx]
-            if (s.isRemoteMultiplayer && s.uid !in activeRemoteUids) {
-                snakes.removeAt(idx)
+            if (s.isHumanOpponent && s.uid !in activeRemoteUids) {
+                if (s.alive && !matchEnded) {
+                    killSnake(s, null, "${s.name} disconnected")
+                } else if (matchElapsedSec < 0.5f) {
+                    snakes.removeAt(idx)
+                }
             }
         }
     }
 
+    @Synchronized
+    fun syncRemoteBots(remoteBots: List<RoomPlayer>) {
+        if (gameMode != GameMode.BLUETOOTH_MULTIPLAYER || isShowcaseMode) return
+        activeBotUids.clear()
+        for (i in remoteBots.indices) {
+            val rb = remoteBots[i]
+            activeBotUids.add(rb.userId)
+            var entity: SnakeEntity? = null
+            for (sIdx in snakes.indices) {
+                val cand = snakes[sIdx]
+                if (cand.uid == rb.userId && !cand.isHumanOpponent && !cand.isPlayer) {
+                    entity = cand
+                    break
+                }
+            }
+            val allowBotRespawn = btEndlessMode && rb.userId != BOSS_UID && rb.alive
+            if (entity == null) {
+                if (rb.userId in eliminatedUids) {
+                    if (allowBotRespawn) {
+                        eliminatedUids.remove(rb.userId)
+                    } else {
+                        continue
+                    }
+                }
+                val isBossBot = rb.userId == BOSS_UID
+                entity = SnakeEntity(
+                    id = nextEntityId++,
+                    uid = rb.userId,
+                    name = rb.displayName,
+                    isPlayer = false,
+                    isRemoteMultiplayer = true,
+                    isHumanOpponent = false,
+                    isBoss = isBossBot,
+                    skinId = rb.skinId,
+                    eyeId = rb.eyeId,
+                    accessoryId = rb.accessoryId,
+                    trailId = rb.trailId,
+                )
+                val mass = ((rb.length - 10L).coerceAtLeast(10L) / 2.2f).coerceIn(4f, 180f)
+                entity.resetAt(rb.posX.toFloat(), rb.posZ.toFloat(), rb.angle.toFloat(), mass)
+                entity.score = rb.score.toInt()
+                snakes.add(entity)
+            }
+            val rx = rb.posX.toFloat()
+            val rz = rb.posZ.toFloat()
+            val rAng = rb.angle.toFloat()
+            val remoteMass = ((rb.length - 10L).coerceAtLeast(10L) / 2.2f).coerceIn(4f, 180f)
+            if (rb.userId in eliminatedUids) {
+                if (allowBotRespawn) {
+                    eliminatedUids.remove(rb.userId)
+                    entity.resetAt(rx, rz, rAng, remoteMass)
+                    entity.score = rb.score.toInt()
+                } else {
+                    entity.alive = false
+                    continue
+                }
+            } else if (!entity.alive && allowBotRespawn) {
+                entity.resetAt(rx, rz, rAng, remoteMass)
+                entity.score = rb.score.toInt()
+            }
+            entity.isBoss = rb.userId == BOSS_UID
+            entity.skinId = rb.skinId
+            entity.eyeId = rb.eyeId
+            entity.accessoryId = rb.accessoryId
+            entity.trailId = rb.trailId
+            val jumpDist = Math3D.dist(entity.headX - rx, entity.headZ - rz)
+            if (((matchElapsedSec < 1.2f && jumpDist > 7f) || jumpDist > 16f) && rb.alive) {
+                entity.resetAt(rx, rz, rAng, remoteMass)
+            }
+            entity.remoteTargetX = rx
+            entity.remoteTargetZ = rz
+            entity.remoteTargetAngle = rAng
+            entity.remoteTimeSinceUpdate = 0f
+            entity.mass = remoteMass
+            entity.score = rb.score.toInt()
+            entity.boosting = rb.boosting
+            if (entity.alive && !rb.alive) {
+                killSnake(entity, null, "${entity.name} eliminated")
+            }
+        }
+    }
+
+    @Synchronized
+    fun exportLocalAiBotsSnapshot(): List<RoomPlayer> {
+        val list = ArrayList<RoomPlayer>(20)
+        for (i in snakes.indices) {
+            val s = snakes[i]
+            if (!s.isPlayer && !s.isRemoteMultiplayer) {
+                list.add(
+                    RoomPlayer(
+                        id = s.uid,
+                        userId = s.uid,
+                        roomId = "bluetooth",
+                        visibility = "bluetooth",
+                        displayName = s.name,
+                        skinId = s.skinId,
+                        eyeId = s.eyeId,
+                        accessoryId = s.accessoryId,
+                        trailId = s.trailId,
+                        ready = true,
+                        alive = s.alive,
+                        boosting = s.boosting,
+                        posX = s.headX.toDouble(),
+                        posZ = s.headZ.toDouble(),
+                        angle = s.angle.toDouble(),
+                        length = s.displayLength.toLong(),
+                        score = s.score.toLong(),
+                        kills = s.kills.toLong(),
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun exportSkillPickupsSnapshot(): List<SkillPickupSyncState> =
+        skillPickups.map { p ->
+            SkillPickupSyncState(
+                id = p.id,
+                skillId = p.skill.id,
+                x = p.x,
+                z = p.z,
+                active = p.active,
+                epoch = p.claimEpoch,
+            )
+        }
+
+    @Synchronized
+    fun syncRemotePickups(remotePickups: List<SkillPickupSyncState>) {
+        if (gameMode != GameMode.BLUETOOTH_MULTIPLAYER || isShowcaseMode) return
+        for (i in remotePickups.indices) {
+            val rp = remotePickups[i]
+            val skill = SkillType.fromId(rp.skillId) ?: SkillType.MAGNET
+            val existing = skillPickups.firstOrNull { it.id == rp.id }
+            if (existing == null) {
+                skillPickups.add(
+                    SkillPickupEntity(
+                        id = rp.id,
+                        skill = skill,
+                        x = rp.x,
+                        z = rp.z,
+                        active = rp.active,
+                        respawnTimer = 0f,
+                        bobPhase = rp.id * 1.15f,
+                        claimEpoch = rp.epoch,
+                    )
+                )
+            } else {
+                existing.skill = skill
+                existing.x = rp.x
+                existing.z = rp.z
+                existing.active = rp.active
+                existing.claimEpoch = rp.epoch
+                if (rp.active) existing.respawnTimer = 0f
+            }
+        }
+    }
+
+    @Synchronized
+    fun applyHostPickupClaim(pickupId: Int, claimEpoch: Int): Boolean {
+        val pickup = skillPickups.firstOrNull { it.id == pickupId } ?: return false
+        if (!pickup.active || pickup.claimEpoch > claimEpoch) return false
+        pickup.active = false
+        pickup.respawnTimer = nextRespawnDelaySec(pickup.id, pickup.claimEpoch)
+        pickup.claimEpoch++
+        return true
+    }
+
+    private fun spawnInitialSkillPickups(seed: Long?) {
+        skillPickups.clear()
+        val rng = if (seed != null) Random(seed xor 0x5A17F00DL) else Random.Default
+        val grantable = SkillCatalog.equippableSkills.shuffled(rng)
+        // Always include at least one golden Mystery (?) pickup in the arena
+        val initialList = ArrayList<SkillType>(PICKUP_POOL_SIZE).apply {
+            add(SkillType.MYSTERY)
+            var idx = 0
+            while (size < PICKUP_POOL_SIZE) {
+                add(grantable[idx % grantable.size])
+                idx++
+            }
+            shuffle(rng)
+        }
+        val activeR = effectiveArenaRadius
+        for (i in 0 until PICKUP_POOL_SIZE) {
+            val skill = initialList[i % initialList.size]
+            val (px, pz) = findSafePickupSpot(activeR, excludeId = i, rng = rng)
+            skillPickups.add(
+                SkillPickupEntity(
+                    id = i,
+                    skill = skill,
+                    x = px,
+                    z = pz,
+                    active = true,
+                    respawnTimer = 0f,
+                    bobPhase = rng.nextFloat() * Math3D.TWO_PI,
+                    claimEpoch = 0,
+                )
+            )
+        }
+    }
+
+    private fun nextRespawnDelaySec(pickupId: Int, epoch: Int): Float {
+        val seed = pickupDeterministicSeed
+        val rng = if (seed != null) Random(seed + pickupId * 131L + epoch * 997L + 77L) else Random.Default
+        return 15f + rng.nextFloat() * 10f
+    }
+
+    private fun findSafePickupSpot(
+        activeRingRadius: Float,
+        excludeId: Int,
+        rng: Random = Random.Default,
+    ): Pair<Float, Float> {
+        val minDist = 10f.coerceAtMost(activeRingRadius * 0.25f)
+        val maxDist = (activeRingRadius - 7.5f).coerceAtLeast(minDist + 4f)
+        repeat(40) {
+            val ang = rng.nextFloat() * Math3D.TWO_PI
+            val radius = minDist + kotlin.math.sqrt(rng.nextFloat()) * (maxDist - minDist)
+            val x = cos(ang) * radius
+            val z = sin(ang) * radius
+            if (isInsideObstacle(x, z, 3.2f)) return@repeat
+            var tooClose = false
+            for (j in skillPickups.indices) {
+                val other = skillPickups[j]
+                if (other.id == excludeId || !other.active) continue
+                if (Math3D.dist(x - other.x, z - other.z) < 14f) {
+                    tooClose = true
+                    break
+                }
+            }
+            if (!tooClose) return x to z
+        }
+        val fallbackAng = (excludeId * 1.25f) % Math3D.TWO_PI
+        val fallbackR = ((minDist + maxDist) * 0.5f).coerceAtMost(maxDist)
+        return cos(fallbackAng) * fallbackR to sin(fallbackAng) * fallbackR
+    }
+
+    private fun updateSkillPickups(dt: Float, activeRingRadius: Float) {
+        if (isShowcaseMode || skillPickups.isEmpty()) return
+        val player = snakes.firstOrNull { it.id == playerId && it.isPlayer && !it.isRemoteMultiplayer && it.alive }
+        for (i in skillPickups.indices) {
+            val p = skillPickups[i]
+            if (!p.active) {
+                if (authorityPickupsHost) {
+                    p.respawnTimer = (p.respawnTimer - dt).coerceAtLeast(0f)
+                    if (p.respawnTimer <= 0f) {
+                        val seed = pickupDeterministicSeed
+                        val rng = if (seed != null) {
+                            Random(seed + p.id * 313L + p.claimEpoch * 1597L)
+                        } else {
+                            Random.Default
+                        }
+                        val (nx, nz) = findSafePickupSpot(activeRingRadius, excludeId = p.id, rng = rng)
+                        p.x = nx
+                        p.z = nz
+                        p.skill = SkillType.entries[rng.nextInt(SkillType.entries.size)]
+                        p.active = true
+                        p.respawnTimer = 0f
+                        p.claimEpoch++
+                    }
+                }
+                continue
+            }
+
+            if (authorityPickupsHost) {
+                val safeBorderLimit = (activeRingRadius - 6.0f).coerceAtLeast(12f)
+                if (Math3D.dist(p.x, p.z) > safeBorderLimit) {
+                    val (nx, nz) = findSafePickupSpot(activeRingRadius, excludeId = p.id)
+                    p.x = nx
+                    p.z = nz
+                }
+            }
+
+            // Strictly ONLY the human player collects ground pickups; AI bots & Boss ignore them
+            if (player != null) {
+                val dx = p.x - player.headX
+                val dz = p.z - player.headZ
+                val touchR = player.bodyRadius + 1.35f
+                if (dx * dx + dz * dz <= touchR * touchR) {
+                    val wasMystery = p.skill == SkillType.MYSTERY
+                    val pickedSkill = if (wasMystery) {
+                        val grantable = SkillCatalog.equippableSkills
+                        grantable[Random.nextInt(grantable.size)]
+                    } else {
+                        p.skill
+                    }
+                    player.heldSkill = pickedSkill
+                    localPickupClaimToken = "${p.id}:${p.claimEpoch}"
+                    p.active = false
+                    p.respawnTimer = nextRespawnDelaySec(p.id, p.claimEpoch)
+                    p.claimEpoch++
+                    soundCallbacks?.onSkillPickedUp(pickedSkill)
+                    killFeedText = if (wasMystery) {
+                        "MYSTERY → ${pickedSkill.shortLabel.uppercase()}!"
+                    } else {
+                        "${pickedSkill.shortLabel.uppercase()} READY!"
+                    }
+                    killFeedTimer = 1.9f
+                    repeat(14) {
+                        val a = Random.nextFloat() * Math3D.TWO_PI
+                        val spd = 2.2f + Random.nextFloat() * 4.2f
+                        spawnParticle(
+                            x = p.x,
+                            y = 0.85f,
+                            z = p.z,
+                            vx = cos(a) * spd,
+                            vy = 1.8f + Random.nextFloat() * 2.8f,
+                            vz = sin(a) * spd,
+                            maxLife = 0.45f,
+                            size = 0.18f,
+                            r = pickedSkill.accentRgb[0],
+                            g = pickedSkill.accentRgb[1],
+                            b = pickedSkill.accentRgb[2],
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isInsideObstacle(x: Float, z: Float, extraPadding: Float): Boolean {
+        for (i in currentObstacles.indices) {
+            val obs = currentObstacles[i]
+            val r = obs.radius + extraPadding
+            val dx = x - obs.x
+            val dz = z - obs.z
+            if (dx * dx + dz * dz < r * r) return true
+        }
+        return false
+    }
+
+    private fun findSafeSpawnSpot(minRadius: Float, maxRadius: Float): Pair<Float, Float> {
+        val safeMax = maxRadius.coerceAtLeast(minRadius + 2f)
+        repeat(28) {
+            val ang = Random.nextFloat() * Math3D.TWO_PI
+            val dist = minRadius + Random.nextFloat() * (safeMax - minRadius)
+            val x = cos(ang) * dist
+            val z = sin(ang) * dist
+            if (!isInsideObstacle(x, z, 3.8f)) {
+                var nearSnake = false
+                for (i in snakes.indices) {
+                    val s = snakes[i]
+                    if (s.alive && Math3D.dist(x - s.headX, z - s.headZ) < 6.5f) {
+                        nearSnake = true
+                        break
+                    }
+                }
+                if (!nearSnake) return x to z
+            }
+        }
+        val fallbackAng = Random.nextFloat() * Math3D.TWO_PI
+        return cos(fallbackAng) * minRadius to sin(fallbackAng) * minRadius
+    }
+
+    internal fun selectNextBossSkin(
+        allSkins: List<SnakeSkin> = CosmeticCatalog.skins,
+        random: Random = Random,
+    ): SnakeSkin {
+        val eligible = CosmeticCatalog.eligibleBossSkins(allSkins)
+        require(eligible.isNotEmpty()) { "At least one Legendary skin is required for Boss selection" }
+        val pool = if (eligible.size > 1 && lastBossSkinId != null) {
+            eligible.filter { it.id != lastBossSkinId }.ifEmpty { eligible }
+        } else {
+            eligible
+        }
+        val selected = pool[random.nextInt(pool.size)]
+        lastBossSkinId = selected.id
+        return selected
+    }
+
+    private fun spawnBossSnake() {
+        // Ensure at most one Boss Snake per round
+        if (snakes.any { it.isBoss }) return
+        val bossSkin = selectNextBossSkin()
+        val bossEyeId = when (bossSkin.id) {
+            "zamo" -> "amber_viper"
+            "lishu" -> "neon_emerald"
+            "zaman" -> "crimson_fury"
+            else -> "solar_gold"
+        }
+        val bossTrailId = when (bossSkin.id) {
+            "zamo" -> "plasma_magenta"
+            "lishu" -> "standard_spark"
+            "zaman" -> "golden_stardust"
+            else -> "golden_stardust"
+        }
+        val boss = SnakeEntity(
+            id = nextEntityId++,
+            uid = BOSS_UID,
+            name = "BOSS ${bossSkin.name.uppercase()}",
+            isPlayer = false,
+            isRemoteMultiplayer = false,
+            isHumanOpponent = false,
+            isBoss = true,
+            skinId = bossSkin.id,
+            eyeId = bossEyeId,
+            accessoryId = "none",
+            trailId = bossTrailId,
+        )
+        val minSpawnR = 26f.coerceAtMost(arenaRadius * 0.48f)
+        val maxSpawnR = (arenaRadius - 9f).coerceAtLeast(minSpawnR + 4f)
+        val (sx, sz) = findSafeSpawnSpot(minSpawnR, maxSpawnR)
+        val faceCenter = Math3D.directionToAngle(-sx, -sz)
+        val bossStartMass = 14.5f
+        boss.resetAt(sx, sz, faceCenter, bossStartMass)
+        boss.score = 260
+        boss.aiDecisionTimer = 0.04f
+        snakes.add(boss)
+    }
+
     private fun spawnAiSnake(index: Int) {
-        val skin = CosmeticCatalog.skins[index % CosmeticCatalog.skins.size]
+        val standardSkins = CosmeticCatalog.skins.filterNot(CosmeticCatalog::isLegendarySkin)
+            .ifEmpty { CosmeticCatalog.skins }
+        val skin = standardSkins[index % standardSkins.size]
         val eye = CosmeticCatalog.eyes[index % CosmeticCatalog.eyes.size]
         val acc = CosmeticCatalog.accessories[index % CosmeticCatalog.accessories.size]
         val trail = CosmeticCatalog.trails[index % CosmeticCatalog.trails.size]
@@ -579,15 +1323,19 @@ class ArenaSimulation(
             name = botNames[index % botNames.size],
             isPlayer = false,
             isRemoteMultiplayer = false,
+            isHumanOpponent = false,
+            isBoss = false,
             skinId = skin.id,
             eyeId = eye.id,
             accessoryId = acc.id,
             trailId = trail.id,
         )
-        val ang = Random.nextFloat() * Math3D.TWO_PI
-        val dist = 16f + Random.nextFloat() * (arenaRadius - 26f)
-        val startMass = 4.5f + Random.nextFloat() * 7.5f
-        bot.resetAt(cos(ang) * dist, sin(ang) * dist, ang + PI.toFloat() + (Random.nextFloat() - 0.5f), startMass)
+        val minSpawnR = 18f.coerceAtMost(arenaRadius * 0.42f)
+        val maxSpawnR = (arenaRadius - 9f).coerceAtLeast(minSpawnR + 4f)
+        val (sx, sz) = findSafeSpawnSpot(minSpawnR, maxSpawnR)
+        val faceCenter = Math3D.directionToAngle(-sx, -sz) + (Random.nextFloat() - 0.5f) * 0.9f
+        val startMass = 4.5f + Random.nextFloat() * 6.5f
+        bot.resetAt(sx, sz, faceCenter, startMass)
         // Stagger AI reaction timers across frames to keep CPU load completely flat
         bot.aiDecisionTimer = (index % 6) * 0.02f
         bot.score = (startMass * 15).toInt()
@@ -596,8 +1344,16 @@ class ArenaSimulation(
 
     @Synchronized
     fun step(rawDt: Float) {
-        if (isPaused || matchEnded) return
+        if (isPaused) return
         val dt = rawDt.coerceIn(0.001f, 0.05f)
+        if (matchEnded) {
+            timeSec += dt
+            if (lastEndResult?.victory == true) {
+                victoryDanceTime += dt
+            }
+            updateParticles(dt)
+            return
+        }
         timeSec += dt
         if (!isShowcaseMode) {
             matchElapsedSec += dt
@@ -608,6 +1364,7 @@ class ArenaSimulation(
         }
 
         val waveBoost = if (gameMode == GameMode.ENDLESS) (matchElapsedSec / 90f).coerceAtMost(0.45f) else 0f
+        val activeRingRadius = effectiveArenaRadius
 
         // 1. Update steering & movement for all alive snakes
         for (sIdx in snakes.indices) {
@@ -616,11 +1373,35 @@ class ArenaSimulation(
             if (snake.invulnTimer > 0f) snake.invulnTimer = (snake.invulnTimer - dt).coerceAtLeast(0f)
             if (snake.growPulse > 0f) snake.growPulse = (snake.growPulse - dt * 3.5f).coerceAtLeast(0f)
 
+            if (snake.isPlayer && !snake.isRemoteMultiplayer) {
+                for (c in snake.skillCooldowns.indices) {
+                    if (snake.skillCooldowns[c] > 0f) {
+                        snake.skillCooldowns[c] = (snake.skillCooldowns[c] - dt).coerceAtLeast(0f)
+                    }
+                }
+                if (snake.activeSkillTimer > 0f) {
+                    snake.activeSkillTimer = (snake.activeSkillTimer - dt).coerceAtLeast(0f)
+                    if (snake.activeSkillTimer == 0f) {
+                        snake.activeSkillId = ""
+                        snake.activeSkillPower = 1f
+                    }
+                }
+            }
+
             if (snake.isRemoteMultiplayer) {
-                val posAlpha = 1f - kotlin.math.exp(-14f * dt)
+                snake.remoteTimeSinceUpdate += dt
+                val predictSec = snake.remoteTimeSinceUpdate.coerceAtMost(0.22f)
+                val predSpeed = if (snake.boosting) 12.6f else 6.8f
+                val rawTx = snake.remoteTargetX + cos(snake.remoteTargetAngle) * predSpeed * predictSec
+                val rawTz = snake.remoteTargetZ + sin(snake.remoteTargetAngle) * predSpeed * predictSec
+                val clampDist = Math3D.dist(rawTx, rawTz)
+                val maxR = activeRingRadius - 1.5f
+                val tx = if (clampDist > maxR && clampDist > 0.001f) rawTx * (maxR / clampDist) else rawTx
+                val tz = if (clampDist > maxR && clampDist > 0.001f) rawTz * (maxR / clampDist) else rawTz
+                val posAlpha = 1f - kotlin.math.exp(-15f * dt)
                 val angAlpha = 1f - kotlin.math.exp(-16f * dt)
-                snake.headX = Math3D.lerp(snake.headX, snake.remoteTargetX, posAlpha)
-                snake.headZ = Math3D.lerp(snake.headZ, snake.remoteTargetZ, posAlpha)
+                snake.headX = Math3D.lerp(snake.headX, tx, posAlpha)
+                snake.headZ = Math3D.lerp(snake.headZ, tz, posAlpha)
                 snake.angle = Math3D.lerpAngle(snake.angle, snake.remoteTargetAngle, angAlpha)
                 snake.recordHeadPosition()
                 snake.rebuildSegments(timeSec)
@@ -646,13 +1427,19 @@ class ArenaSimulation(
                         AiDifficulty.ADVANCED -> 0.09f
                         AiDifficulty.EXPERT -> 0.06f
                     }
+                    val effectiveDiff = if (snake.isBoss && aiDifficulty.ordinal < AiDifficulty.ADVANCED.ordinal) {
+                        AiDifficulty.ADVANCED
+                    } else {
+                        aiDifficulty
+                    }
                     val decision = AiController.computeSteering(
                         bot = snake,
                         allSnakes = snakes,
                         foods = foods,
-                        arenaRadius = arenaRadius,
-                        difficulty = aiDifficulty,
-                        waveAggressionBoost = waveBoost,
+                        arenaRadius = activeRingRadius,
+                        difficulty = effectiveDiff,
+                        waveAggressionBoost = if (snake.isBoss) waveBoost + 0.15f else waveBoost,
+                        obstacles = currentObstacles,
                         outDecision = aiDecisionScratch,
                     )
                     snake.targetAngle = decision.steerAngle
@@ -664,6 +1451,8 @@ class ArenaSimulation(
             val diff = Math3D.angleDiff(snake.angle, snake.targetAngle)
             val turnRate = if (snake.isPlayer) {
                 4.65f + (kotlin.math.abs(diff) / PI.toFloat()) * 1.25f
+            } else if (snake.isBoss) {
+                3.45f * AiDifficulty.ADVANCED.turnMultiplier
             } else {
                 3.25f * aiDifficulty.turnMultiplier
             }
@@ -674,11 +1463,18 @@ class ArenaSimulation(
             val bankAlpha = 1f - kotlin.math.exp(-9.0f * dt)
             snake.bankAngleDeg = Math3D.lerp(snake.bankAngleDeg, targetBank, bankAlpha)
 
-            // Boost handling with crisp, responsive speed ramp
+            // Boost + Speed/Ghost skill handling
             val actuallyBoosting = snake.wantsBoost && snake.canBoost()
             snake.boosting = actuallyBoosting
             val speedScale = 1f + waveBoost * 0.16f
-            val targetSpeed = (if (actuallyBoosting) 12.6f else 6.8f) * speedScale
+            val skillSpeedMult = when {
+                snake.isPlayer && snake.activeSkillTimer > 0f && snake.activeSkillId == SkillType.SPEED.id ->
+                    snake.activeSkillPower.coerceIn(1.2f, 1.65f)
+                snake.isPlayer && snake.activeSkillTimer > 0f && snake.activeSkillId == SkillType.GHOST.id ->
+                    snake.activeSkillPower.coerceIn(1.02f, 1.30f)
+                else -> 1f
+            }
+            val targetSpeed = (if (actuallyBoosting) 12.6f else 6.8f) * speedScale * skillSpeedMult
             val speedAlpha = 1f - kotlin.math.exp(-10.5f * dt)
             snake.speed = Math3D.lerp(snake.speed, targetSpeed, speedAlpha)
 
@@ -688,7 +1484,7 @@ class ArenaSimulation(
                 if (snake.boostDropAccum >= 0.55f) {
                     snake.boostDropAccum = 0f
                     val tail = snake.segments.lastOrNull()
-                    if (tail != null && foods.size < 220) {
+                    if (tail != null && foods.size < 320) {
                         val skin = CosmeticCatalog.skinById(snake.skinId)
                         foods.add(obtainFood(FoodType.ENERGY_ORB, tail.x, tail.z, customRgb = skin.primaryRgb))
                     }
@@ -710,33 +1506,44 @@ class ArenaSimulation(
             }
         }
 
-        // 2. Food magnet pull & collection
+        // 2. Food magnet pull & collection + Ground skill pickups (human-only)
         updateFoods(dt)
+        updateSkillPickups(dt, activeRingRadius)
 
-        // 3. Collision & elimination checks
-        checkCollisions()
+        // 3. Collision & elimination checks (respecting Shield & Ghost human skills)
+        checkCollisions(activeRingRadius)
 
-        // 4. Particles update
+        // 4. Keep spectator camera locked onto a living snake
+        ensureValidSpectatorTarget()
+
+        // 5. Particles update
         updateParticles(dt)
 
-        // 5. Respawn AI bots & maintain food
-        if (isShowcaseMode || gameMode == GameMode.CLASSIC_SURVIVAL || gameMode == GameMode.TIME_CHALLENGE || gameMode == GameMode.ENDLESS) {
-            val targetBots = if (isShowcaseMode) 8 else 11
-            val activeBots = snakes.count { !it.isPlayer && !it.isRemoteMultiplayer && it.alive }
+        // 6. Respawn standard AI bots ONLY in non-Battle-Royale / BT Endless (host) / showcase modes (Boss never respawns once defeated)
+        val isBtEndlessHost = gameMode == GameMode.BLUETOOTH_MULTIPLAYER && btEndlessMode && authorityPickupsHost
+        if (isShowcaseMode || isBtEndlessHost || gameMode == GameMode.CLASSIC_SURVIVAL || gameMode == GameMode.TIME_CHALLENGE || gameMode == GameMode.ENDLESS) {
+            val targetBots = when {
+                isShowcaseMode -> 8
+                isBtEndlessHost -> snakes.count { !it.isPlayer && !it.isRemoteMultiplayer && !it.isBoss }
+                else -> 11
+            }
+            val activeBots = snakes.count { !it.isPlayer && !it.isRemoteMultiplayer && !it.isBoss && it.alive }
             if (activeBots < targetBots) {
-                // Respawn dead bot in a safe spot
-                val deadBot = snakes.firstOrNull { !it.isPlayer && !it.isRemoteMultiplayer && !it.alive }
+                val deadBot = snakes.firstOrNull { !it.isPlayer && !it.isRemoteMultiplayer && !it.isBoss && !it.alive }
                 if (deadBot != null) {
-                    val ang = Random.nextFloat() * Math3D.TWO_PI
-                    val dist = 18f + Random.nextFloat() * (arenaRadius - 28f)
-                    deadBot.resetAt(cos(ang) * dist, sin(ang) * dist, ang + PI.toFloat(), 4.5f + Random.nextFloat() * 4f)
-                    deadBot.score = (deadBot.mass * 12).toInt()
+                    val minR = 16f.coerceAtMost(activeRingRadius * 0.45f)
+                    val maxR = (activeRingRadius - 10f).coerceAtLeast(minR + 4f)
+                    val (sx, sz) = findSafeSpawnSpot(minR, maxR)
+                    val ang = Math3D.directionToAngle(-sx, -sz)
+                    eliminatedUids.remove(deadBot.uid)
+                    deadBot.resetAt(sx, sz, ang, 5.0f)
+                    deadBot.score = 0
                 }
             }
         }
-        maintainFoodSupply()
+        maintainFoodSupply(activeRingRadius)
 
-        // 6. Check win/end conditions
+        // 7. Check win/end conditions
         checkMatchEndConditions()
     }
 
@@ -761,14 +1568,15 @@ class ArenaSimulation(
                 }
                 if (food.eatProgress >= 1f) {
                     foods.removeAt(i)
-                    if (foodPool.size < 280) foodPool.addLast(food)
+                    if (foodPool.size < 360) foodPool.addLast(food)
                 }
                 i--
                 continue
             }
 
             // Check proximity & smooth magnet pull to alive local/AI snakes
-            val pullAlpha = (dt * 7.5f).coerceAtMost(0.45f)
+            val defaultPullAlpha = (dt * 7.5f).coerceAtMost(0.45f)
+            val magnetPullAlpha = (dt * 13.5f).coerceAtMost(0.72f)
             for (sIdx in snakes.indices) {
                 val snake = snakes[sIdx]
                 if (!snake.alive || snake.isRemoteMultiplayer) continue
@@ -795,10 +1603,18 @@ class ArenaSimulation(
                     }
                     break
                 } else {
-                    val magnetR = pickupR * 1.85f
+                    val hasMagnetSkill = snake.isPlayer &&
+                        snake.activeSkillTimer > 0f &&
+                        snake.activeSkillId == SkillType.MAGNET.id
+                    val magnetR = if (hasMagnetSkill) {
+                        max(pickupR * 1.85f, snake.activeSkillPower)
+                    } else {
+                        pickupR * 1.85f
+                    }
                     if (distSq <= magnetR * magnetR) {
-                        food.x = Math3D.lerp(food.x, snake.headX, pullAlpha)
-                        food.z = Math3D.lerp(food.z, snake.headZ, pullAlpha)
+                        val alpha = if (hasMagnetSkill) magnetPullAlpha else defaultPullAlpha
+                        food.x = Math3D.lerp(food.x, snake.headX, alpha)
+                        food.z = Math3D.lerp(food.z, snake.headZ, alpha)
                     }
                 }
             }
@@ -806,19 +1622,102 @@ class ArenaSimulation(
         }
     }
 
-    private fun checkCollisions() {
+    private fun tryAbsorbWithShield(
+        snake: SnakeEntity,
+        repelFromX: Float?,
+        repelFromZ: Float?,
+        currentRingRadius: Float,
+    ): Boolean {
+        if (!snake.isPlayer || snake.activeSkillTimer <= 0f || snake.activeSkillId != SkillType.SHIELD.id) {
+            return false
+        }
+        val pushMult = snake.activeSkillPower.coerceIn(1.0f, 1.8f)
+        snake.activeSkillId = ""
+        snake.activeSkillTimer = 0f
+        snake.activeSkillPower = 1f
+        snake.invulnTimer = 1.35f
+
+        if (repelFromX != null && repelFromZ != null) {
+            val awayAngle = Math3D.directionToAngle(snake.headX - repelFromX, snake.headZ - repelFromZ)
+            snake.angle = awayAngle
+            snake.targetAngle = awayAngle
+            snake.headX += cos(awayAngle) * (1.2f * pushMult)
+            snake.headZ += sin(awayAngle) * (1.2f * pushMult)
+            val centerDist = Math3D.dist(snake.headX, snake.headZ)
+            val safeLimit = currentRingRadius - snake.bodyRadius - 1.2f
+            if (centerDist > safeLimit && centerDist > 0.01f) {
+                snake.headX *= (safeLimit / centerDist)
+                snake.headZ *= (safeLimit / centerDist)
+            }
+            snake.recordHeadPosition()
+            snake.rebuildSegments(timeSec)
+        }
+        soundCallbacks?.onShieldBreak()
+        killFeedText = "SHIELD ABSORBED IMPACT!"
+        killFeedTimer = 1.7f
+        repeat(24) {
+            val a = Random.nextFloat() * Math3D.TWO_PI
+            val spd = 4f + Random.nextFloat() * 7f
+            spawnParticle(
+                x = snake.headX,
+                y = 1.0f,
+                z = snake.headZ,
+                vx = cos(a) * spd,
+                vy = 2.2f + Random.nextFloat() * 4.5f,
+                vz = sin(a) * spd,
+                maxLife = 0.65f,
+                size = 0.24f,
+                r = 0.08f, g = 0.96f, b = 0.72f,
+            )
+        }
+        return true
+    }
+
+    private fun checkCollisions(currentRingRadius: Float) {
         for (sIdx in snakes.indices) {
             val snake = snakes[sIdx]
             if (!snake.alive || snake.isRemoteMultiplayer || snake.invulnTimer > 0f) continue
 
+            val isGhostActive = snake.isPlayer &&
+                snake.activeSkillTimer > 0f &&
+                snake.activeSkillId == SkillType.GHOST.id
+
             // Arena boundary check
             val distFromCenter = Math3D.dist(snake.headX, snake.headZ)
-            if (distFromCenter + snake.bodyRadius >= arenaRadius - 0.35f) {
+            if (distFromCenter + snake.bodyRadius >= currentRingRadius - 0.35f) {
+                if (tryAbsorbWithShield(snake, 0f, 0f, currentRingRadius)) {
+                    // Bounce heading inward from outer ring
+                    val inward = Math3D.directionToAngle(-snake.headX, -snake.headZ)
+                    snake.angle = inward
+                    snake.targetAngle = inward
+                    continue
+                }
                 killSnake(snake, null, "Crashed into the arena barrier")
                 continue
             }
 
-            // Head-to-body & head-to-head against other snakes (broad-phase bounding circle first)
+            // Stage pillar obstacle check (Ghost phases through obstacles too)
+            if (!isGhostActive) {
+                var hitObstacle = false
+                for (oIdx in currentObstacles.indices) {
+                    val obs = currentObstacles[oIdx]
+                    val dx = snake.headX - obs.x
+                    val dz = snake.headZ - obs.z
+                    val hitR = snake.bodyRadius * 0.80f + obs.radius
+                    if (dx * dx + dz * dz < hitR * hitR) {
+                        if (tryAbsorbWithShield(snake, obs.x, obs.z, currentRingRadius)) {
+                            break
+                        }
+                        killSnake(snake, null, "Crashed into an arena obstacle")
+                        hitObstacle = true
+                        break
+                    }
+                }
+                if (hitObstacle) continue
+            }
+
+            // Head-to-body & head-to-head against other snakes (Ghost passes safely through all rival snakes)
+            if (isGhostActive) continue
             for (oIdx in snakes.indices) {
                 val other = snakes[oIdx]
                 if (other.id == snake.id || !other.alive || other.invulnTimer > 0f) continue
@@ -834,6 +1733,9 @@ class ArenaSimulation(
                     val dz = snake.headZ - seg.z
                     val hitR = snake.bodyRadius * 0.78f + seg.radius * 0.78f
                     if (dx * dx + dz * dz < hitR * hitR) {
+                        if (tryAbsorbWithShield(snake, seg.x, seg.z, currentRingRadius)) {
+                            break
+                        }
                         if (i == 0) {
                             // Head-to-head: clearly smaller snake loses; equal mass bounces cleanly without unfair index-0 loss
                             if (snake.mass < other.mass * 0.96f) {
@@ -845,7 +1747,7 @@ class ArenaSimulation(
                         break
                     }
                 }
-                if (!snake.alive) break
+                if (!snake.alive || snake.invulnTimer > 0f) break
             }
         }
     }
@@ -853,13 +1755,34 @@ class ArenaSimulation(
     private fun killSnake(victim: SnakeEntity, killer: SnakeEntity?, reason: String) {
         if (!victim.alive) return
         victim.alive = false
+        if (!isShowcaseMode) {
+            eliminatedUids.add(victim.uid)
+        }
+        val aliveAfter = snakes.count { it.alive }
         if (killer != null) {
             killer.kills += 1
-            killer.score += 150
-            if (killer.isPlayer && !isShowcaseMode) {
-                killFeedText = "ELIMINATED ${victim.name.uppercase()}! +150"
-                killFeedTimer = 2.8f
+            val bounty = if (victim.isBoss) 500 else 150
+            killer.score += bounty
+            if (victim.isBoss && killer.isPlayer) {
+                killer.coinsCollected += 15
             }
+            if (victim.isBoss && !isShowcaseMode) {
+                bossSlayerUid = killer.uid
+                killFeedText = "${killer.name.uppercase()} IS NOW BOSS! +$bounty"
+                killFeedTimer = 2.4f
+            } else if (killer.isPlayer && !isShowcaseMode) {
+                killFeedText = "KO ${victim.name.uppercase()} +150"
+                killFeedTimer = 1.7f
+            } else if (!isShowcaseMode && (gameMode.isMultiplayer || gameMode == GameMode.ARENA_BATTLE) && killFeedTimer <= 0.4f) {
+                killFeedText = "${victim.name.uppercase()} OUT • $aliveAfter LEFT"
+                killFeedTimer = 1.6f
+            }
+        } else if (victim.isBoss && !isShowcaseMode) {
+            killFeedText = "${victim.name} HAS FALLEN!"
+            killFeedTimer = 1.8f
+        } else if (!isShowcaseMode && !victim.isPlayer && (gameMode.isMultiplayer || gameMode == GameMode.ARENA_BATTLE) && killFeedTimer <= 0.4f) {
+            killFeedText = "${victim.name.uppercase()} OUT • $aliveAfter LEFT"
+            killFeedTimer = 1.6f
         }
 
         val skin = CosmeticCatalog.skinById(victim.skinId)
@@ -867,7 +1790,7 @@ class ArenaSimulation(
         val segs = victim.segments
         val dropStep = max(1, segs.size / 26)
         var i = 0
-        while (i < segs.size && foods.size < 250) {
+        while (i < segs.size && foods.size < 340) {
             val seg = segs[i]
             val isCoin = i % 6 == 0
             foods.add(
@@ -905,20 +1828,123 @@ class ArenaSimulation(
         }
 
         if (victim.isPlayer && !isShowcaseMode) {
-            concludeMatch(victory = false, reason = reason)
-        } else if (isShowcaseMode && !victim.isPlayer) {
-            // Showcase auto-respawn handled by bot loop
+            val allowBtRespawn = gameMode == GameMode.BLUETOOTH_MULTIPLAYER && (btEndlessMode || aliveAfter >= 1)
+            if (allowBtRespawn || (gameMode.isMultiplayer && aliveAfter >= 1)) {
+                isSpectating = true
+                localEliminationReason = reason
+                frozenPlayerRank = (aliveAfter + 1).coerceIn(1, max(1, snakes.size))
+                steerAngleInput = null
+                boostInputHeld = false
+                spectatedSnakeUid = if (killer != null && killer.alive) {
+                    killer.uid
+                } else {
+                    snakes.firstOrNull { it.alive }?.uid
+                }
+                killFeedText = if (gameMode == GameMode.BLUETOOTH_MULTIPLAYER) {
+                    "ELIMINATED — TAP RESPAWN (RESET TO 0)"
+                } else {
+                    "OUT (#$frozenPlayerRank) — SPECTATING"
+                }
+                killFeedTimer = 2.0f
+            } else {
+                concludeMatch(victory = false, reason = reason)
+            }
         }
+    }
+
+    private fun ensureValidSpectatorTarget() {
+        if (!isSpectating || matchEnded) return
+        val cur = spectatedSnakeUid
+        val valid = cur != null && snakes.any { it.uid == cur && it.alive }
+        if (!valid) {
+            spectatedSnakeUid = snakes.firstOrNull { it.alive }?.uid
+        }
+    }
+
+    @Synchronized
+    fun cycleSpectatorTarget(delta: Int) {
+        if (!isSpectating || matchEnded) return
+        val aliveList = snakes.filter { it.alive }
+        if (aliveList.isEmpty()) return
+        val idx = aliveList.indexOfFirst { it.uid == spectatedSnakeUid }
+        val nextIdx = if (idx < 0) 0 else ((idx + delta) % aliveList.size + aliveList.size) % aliveList.size
+        spectatedSnakeUid = aliveList[nextIdx].uid
+    }
+
+    @Synchronized
+    fun leaveSpectatorMatch() {
+        if (!isSpectating || matchEnded) return
+        val rank = frozenPlayerRank ?: (snakes.count { it.alive } + 1)
+        concludeMatch(
+            victory = false,
+            reason = localEliminationReason ?: "Finished #$rank in Battle Royale",
+        )
+    }
+
+    /**
+     * Respawns the local player inside an ongoing Bluetooth multiplayer match,
+     * resetting ONLY this player to ZERO score, ZERO kills, and original starting size (5.0f mass).
+     * Leaves all other players, AI snakes, and Boss snakes completely untouched.
+     */
+    @Synchronized
+    fun respawnLocalPlayerPreservingProgress(): Triple<Float, Float, Float>? {
+        if (gameMode != GameMode.BLUETOOTH_MULTIPLAYER || matchEnded || isShowcaseMode) return null
+        val player = snakes.firstOrNull { it.id == playerId && it.isPlayer } ?: return null
+        if (player.alive && !isSpectating) return null
+
+        val maxSpawnR = (effectiveArenaRadius - 10f).coerceAtLeast(14f)
+        val (rx, rz) = findSafeSpawnSpot(minRadius = 8f, maxRadius = maxSpawnR)
+        val rAng = Math3D.directionToAngle(-rx, -rz)
+        eliminatedUids.remove(player.uid)
+        player.resetAt(rx, rz, rAng, 5.0f)
+        player.score = 0
+        frozenPlayerRank = null
+        localEliminationReason = null
+        isSpectating = false
+        spectatedSnakeUid = null
+        steerAngleInput = null
+        boostInputHeld = false
+        killFeedText = "${player.name.uppercase()} RESPAWNED!"
+        killFeedTimer = 1.8f
+        return Triple(rx, rz, rAng)
+    }
+
+    /**
+     * Applies an explicit remote Bluetooth player respawn packet (RSP).
+     * Always resets ONLY the respawning remote player to ZERO score and original starting size (5.0f mass).
+     * Never triggered by stale state sync packets, ensuring eliminated snakes do not ghost-revive.
+     */
+    @Synchronized
+    fun applyRemotePlayerRespawn(
+        uid: String,
+        x: Float,
+        z: Float,
+        angle: Float,
+        score: Int,
+        length: Int,
+        kills: Int,
+        mass: Float,
+    ): Boolean {
+        if (gameMode != GameMode.BLUETOOTH_MULTIPLAYER || isShowcaseMode) return false
+        val snake = snakes.firstOrNull { it.uid == uid && !it.isPlayer } ?: return false
+        eliminatedUids.remove(uid)
+        snake.resetAt(x, z, angle, 5.0f)
+        snake.score = 0
+        snake.kills = 0
+        killFeedText = "${snake.name.uppercase()} RESPAWNED!"
+        killFeedTimer = 1.8f
+        return true
     }
 
     private fun checkMatchEndConditions() {
         if (isShowcaseMode || matchEnded) return
         val player = snakes.firstOrNull { it.id == playerId } ?: return
 
-        val dur = gameMode.durationSeconds
+        val isBtEndless = gameMode == GameMode.BLUETOOTH_MULTIPLAYER && btEndlessMode
+        val dur = if (isBtEndless) null else gameMode.durationSeconds
         if (dur != null && matchElapsedSec >= dur) {
             val ranked = snakes.sortedByDescending { it.score }
-            val playerRank = ranked.indexOfFirst { it.id == player.id } + 1
+            val playerRank = frozenPlayerRank ?: (ranked.indexOfFirst { it.id == player.id } + 1)
             val won = playerRank == 1 && player.alive
             concludeMatch(
                 victory = won,
@@ -927,10 +1953,26 @@ class ArenaSimulation(
             return
         }
 
+        if (isBtEndless) {
+            // Endless Bluetooth matches have no time limit and never auto-end on elimination
+            return
+        }
+
         if (gameMode == GameMode.ARENA_BATTLE) {
             val aliveNonPlayer = snakes.count { !it.isPlayer && it.alive }
             if (aliveNonPlayer == 0 && player.alive) {
                 concludeMatch(victory = true, reason = "All rival snakes eliminated — Arena Champion!")
+            }
+        } else if (gameMode.isMultiplayer && snakes.size >= 2) {
+            val aliveSnakes = snakes.filter { it.alive }
+            if (aliveSnakes.size <= 1) {
+                val survivor = aliveSnakes.firstOrNull()
+                if (survivor != null && survivor.id == player.id) {
+                    concludeMatch(victory = true, reason = "Last snake standing — Battle Royale Champion!")
+                } else {
+                    val winName = survivor?.name ?: "Arena Champion"
+                    concludeMatch(victory = false, reason = "$winName is the last snake standing!")
+                }
             }
         }
     }
@@ -949,9 +1991,11 @@ class ArenaSimulation(
     private fun concludeMatch(victory: Boolean, reason: String) {
         if (matchEnded) return
         matchEnded = true
+        isSpectating = false
         val player = snakes.firstOrNull { it.id == playerId }
         val ranked = snakes.sortedByDescending { it.score }
-        val rank = if (player != null) (ranked.indexOfFirst { it.id == player.id } + 1).coerceAtLeast(1) else 1
+        val computedRank = if (player != null) (ranked.indexOfFirst { it.id == player.id } + 1).coerceAtLeast(1) else 1
+        val rank = if (victory) 1 else (frozenPlayerRank ?: computedRank).coerceIn(1, max(1, snakes.size))
         val finalScore = player?.score ?: 0
         val bonusCoins = (finalScore / 60) + if (victory) 50 else if (rank <= 3) 15 else 5
         val totalCoins = (player?.coinsCollected ?: 0) + bonusCoins
@@ -988,23 +2032,31 @@ class ArenaSimulation(
         )
     }
 
-    private fun maintainFoodSupply() {
-        val targetFoods = 135
-        while (foods.size < targetFoods) {
+    private fun maintainFoodSupply(activeRingRadius: Float = arenaRadius) {
+        val targetFoods = (activeRingRadius * 2.25f).toInt().coerceIn(115, 290)
+        val isTimeChallenge = gameMode == GameMode.TIME_CHALLENGE
+        var attempts = 0
+        val maxAttempts = targetFoods * 6
+        while (foods.size < targetFoods && attempts < maxAttempts) {
+            attempts++
             val roll = Random.nextFloat()
             val type = when {
-                roll < 0.035f -> FoodType.GOLDEN_FRUIT
-                roll < 0.09f -> FoodType.GOLD_COIN
-                roll < 0.16f -> FoodType.ENERGY_ORB
-                roll < 0.34f -> FoodType.APPLE
-                roll < 0.50f -> FoodType.BANANA
-                roll < 0.67f -> FoodType.STRAWBERRY
-                roll < 0.84f -> FoodType.ORANGE
+                roll < (if (isTimeChallenge) 0.08f else 0.035f) -> FoodType.GOLDEN_FRUIT
+                roll < (if (isTimeChallenge) 0.16f else 0.09f) -> FoodType.GOLD_COIN
+                roll < (if (isTimeChallenge) 0.28f else 0.16f) -> FoodType.ENERGY_ORB
+                roll < 0.43f -> FoodType.APPLE
+                roll < 0.57f -> FoodType.BANANA
+                roll < 0.72f -> FoodType.STRAWBERRY
+                roll < 0.86f -> FoodType.ORANGE
                 else -> FoodType.GRAPES
             }
             val ang = Random.nextFloat() * Math3D.TWO_PI
-            val r = kotlin.math.sqrt(Random.nextFloat()) * (arenaRadius - 3.5f)
-            foods.add(obtainFood(type, cos(ang) * r, sin(ang) * r))
+            val r = kotlin.math.sqrt(Random.nextFloat()) * (activeRingRadius - 3.5f).coerceAtLeast(10f)
+            val fx = cos(ang) * r
+            val fz = sin(ang) * r
+            if (!isInsideObstacle(fx, fz, 1.3f)) {
+                foods.add(obtainFood(type, fx, fz))
+            }
         }
     }
 
@@ -1087,12 +2139,15 @@ class ArenaSimulation(
     fun buildHudSnapshot(): ArenaHudSnapshot {
         val player = snakes.firstOrNull { it.id == playerId } ?: snakes.firstOrNull()
         rankedBuffer.clear()
+        var aliveCount = 0
         for (i in snakes.indices) {
             val s = snakes[i]
+            if (s.alive) aliveCount++
             if (s.alive || s.id == playerId) rankedBuffer.add(s)
         }
         rankedBuffer.sortByDescending { it.score }
-        val playerRank = if (player != null) (rankedBuffer.indexOfFirst { it.id == player.id } + 1).coerceAtLeast(1) else 1
+        val computedRank = if (player != null) (rankedBuffer.indexOfFirst { it.id == player.id } + 1).coerceAtLeast(1) else 1
+        val playerRank = frozenPlayerRank ?: computedRank
 
         val topLimit = minOf(5, rankedBuffer.size)
         val topEntries = ArrayList<LiveRankEntry>(topLimit)
@@ -1110,17 +2165,36 @@ class ArenaSimulation(
             )
         }
 
-        val dots = ArrayList<MinimapDot>(snakes.size + 12)
+        val dots = ArrayList<MinimapDot>(snakes.size + currentObstacles.size + 12)
+        for (i in currentObstacles.indices) {
+            val obs = currentObstacles[i]
+            dots.add(
+                MinimapDot(
+                    normX = (obs.x / arenaRadius).coerceIn(-1f, 1f),
+                    normZ = (obs.z / arenaRadius).coerceIn(-1f, 1f),
+                    isPlayer = false,
+                    isRareFood = false,
+                    colorArgb = 0xFF64748B,
+                    isObstacle = true,
+                )
+            )
+        }
         for (i in snakes.indices) {
             val s = snakes[i]
             if (!s.alive) continue
+            val isSpectated = isSpectating && s.uid == spectatedSnakeUid
             dots.add(
                 MinimapDot(
                     normX = (s.headX / arenaRadius).coerceIn(-1f, 1f),
                     normZ = (s.headZ / arenaRadius).coerceIn(-1f, 1f),
-                    isPlayer = s.id == playerId,
-                    isRareFood = false,
-                    colorArgb = if (s.id == playerId) 0xFF00E5A3 else 0xFFFF4D6D,
+                    isPlayer = s.id == playerId || isSpectated,
+                    isRareFood = s.isBoss,
+                    colorArgb = when {
+                        s.isBoss -> 0xFFFF2E4C
+                        s.id == playerId -> 0xFF00E5A3
+                        isSpectated -> 0xFF00D4FF
+                        else -> 0xFFFF4D6D
+                    },
                 )
             )
         }
@@ -1139,8 +2213,64 @@ class ArenaSimulation(
             }
         }
 
-        val distWall = if (player != null) arenaRadius - Math3D.dist(player.headX, player.headZ) else arenaRadius
-        val dur = gameMode.durationSeconds
+        val spectatedSnake = if (isSpectating) {
+            snakes.firstOrNull { it.uid == spectatedSnakeUid && it.alive } ?: snakes.firstOrNull { it.alive }
+        } else null
+
+        val bossSnake = snakes.firstOrNull { it.isBoss }
+        val bossRank = if (bossSnake != null) {
+            (rankedBuffer.indexOfFirst { it.id == bossSnake.id } + 1).coerceAtLeast(1)
+        } else 0
+        val bossSlayerSnake = bossSlayerUid?.let { uid -> snakes.firstOrNull { it.uid == uid } }
+        val bossSlayerAlive = bossSlayerSnake?.alive == true
+        val computedBossDist = if (!isShowcaseMode && player != null && player.alive && bossSnake != null && bossSnake.alive) {
+            Math3D.dist(player.headX - bossSnake.headX, player.headZ - bossSnake.headZ)
+        } else {
+            Float.MAX_VALUE
+        }
+        nearestBossDist = computedBossDist
+
+        val skillSlots = if (!isShowcaseMode && player != null) {
+            SkillCatalog.equippableSkills.mapNotNull { skill ->
+                val level = playerSkillLevels[skill] ?: 0
+                if (level <= 0) {
+                    null
+                } else {
+                    val stats = SkillCatalog.statsFor(skill, level)
+                    val isActive = player.activeSkillId == skill.id && player.activeSkillTimer > 0f
+                    SkillHudSlot(
+                        skill = skill,
+                        level = level,
+                        isActive = isActive,
+                        activeRemainingSec = if (isActive) player.activeSkillTimer else 0f,
+                        activeDurationSec = stats.durationSec,
+                        cooldownRemainingSec = player.skillCooldowns[skill.ordinal],
+                        cooldownTotalSec = stats.cooldownSec,
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        val activeSkill = SkillType.fromId(
+            if ((player?.activeSkillTimer ?: 0f) > 0f) player?.activeSkillId.orEmpty() else ""
+        )
+        val activeDuration = if (activeSkill != null) {
+            val lvl = (playerSkillLevels[activeSkill] ?: 1).coerceIn(1, SkillCatalog.MAX_LEVEL)
+            SkillCatalog.statsFor(activeSkill, lvl).durationSec
+        } else 0f
+        val heldSkill = player?.heldSkill
+        val heldLevel = if (heldSkill != null) (playerSkillLevels[heldSkill] ?: 1).coerceIn(1, SkillCatalog.MAX_LEVEL) else 1
+        val cdTargetSkill = heldSkill ?: activeSkill
+        val cdRem = if (player != null && cdTargetSkill != null) player.skillCooldowns[cdTargetSkill.ordinal] else 0f
+        val cdTotal = if (cdTargetSkill != null) {
+            val lvl = (playerSkillLevels[cdTargetSkill] ?: 1).coerceIn(1, SkillCatalog.MAX_LEVEL)
+            SkillCatalog.statsFor(cdTargetSkill, lvl).cooldownSec
+        } else 0f
+
+        val isBtEndless = gameMode == GameMode.BLUETOOTH_MULTIPLAYER && btEndlessMode
+        val dur = if (isBtEndless) null else gameMode.durationSeconds
         val remaining = dur?.let { (it - matchElapsedSec.toInt()).coerceAtLeast(0) }
 
         return ArenaHudSnapshot(
@@ -1150,12 +2280,14 @@ class ArenaSimulation(
             coinsCollected = player?.coinsCollected ?: 0,
             kills = player?.kills ?: 0,
             playerRank = playerRank,
-            totalSnakes = max(1, rankedBuffer.size),
+            totalSnakes = max(1, aliveCount),
+            aliveCount = aliveCount,
+            totalContenders = max(1, snakes.size),
             leaderboard = topEntries,
             minimapDots = dots,
             boostFraction = if (player != null) ((player.mass - 3.6f) / 20f).coerceIn(0f, 1f) else 0f,
             isBoosting = player?.boosting == true,
-            nearWallDanger = player?.alive == true && distWall < 7.5f,
+            nearWallDanger = false,
             elapsedSeconds = matchElapsedSec.toInt(),
             remainingSeconds = remaining,
             matchResult = lastEndResult,
@@ -1164,15 +2296,42 @@ class ArenaSimulation(
             playerAngle = player?.angle ?: 0f,
             playerAlive = player?.alive ?: false,
             killFeedText = killFeedText,
+            isSpectating = isSpectating,
+            spectatedName = spectatedSnake?.name,
+            spectatedScore = spectatedSnake?.score ?: 0,
+            spectatedLength = spectatedSnake?.displayLength ?: 10,
+            spectatedIsHuman = spectatedSnake?.isHumanOpponent == true,
+            bossName = bossSnake?.name,
+            bossSkinId = bossSnake?.skinId,
+            bossAlive = bossSnake?.alive == true,
+            bossScore = bossSnake?.score ?: 0,
+            bossRank = bossRank,
+            bossScreenNormX = bossScreenNormX,
+            bossScreenNormY = bossScreenNormY,
+            bossOnScreen = (bossSnake?.alive == true || bossSlayerAlive) && bossOnScreen,
+            bossSlayerUid = bossSlayerUid,
+            bossSlayerAlive = bossSlayerAlive,
+            bossBadgeIsSlayer = bossBadgeIsSlayer,
+            nearestBossDist = computedBossDist,
+            effectiveArenaRadius = effectiveArenaRadius,
+            activeSkillId = activeSkill?.id.orEmpty(),
+            activeSkillRemainingSec = player?.activeSkillTimer ?: 0f,
+            activeSkillDurationSec = activeDuration,
+            heldSkill = heldSkill,
+            heldSkillLevel = heldLevel,
+            skillCooldownRemainingSec = cdRem,
+            skillCooldownTotalSec = cdTotal,
+            lastPickupClaimToken = localPickupClaimToken,
+            playerSkills = skillSlots,
         )
     }
 
     @Synchronized
     fun writeCameraTarget(out: FloatArray) {
-        val target = if (isShowcaseMode) {
-            snakes.firstOrNull { it.alive }
-        } else {
-            snakes.firstOrNull { it.id == playerId } ?: snakes.firstOrNull { it.alive }
+        val target = when {
+            isShowcaseMode -> snakes.firstOrNull { it.alive }
+            isSpectating -> snakes.firstOrNull { it.uid == spectatedSnakeUid && it.alive } ?: snakes.firstOrNull { it.alive }
+            else -> snakes.firstOrNull { it.id == playerId } ?: snakes.firstOrNull { it.alive }
         }
         if (target != null) {
             out[0] = target.headX
@@ -1194,5 +2353,12 @@ class ArenaSimulation(
         val buf = FloatArray(3)
         writeCameraTarget(buf)
         return Triple(buf[0], buf[1], buf[2])
+    }
+
+    companion object {
+        const val BOSS_UID = "ai_boss"
+        const val PICKUP_POOL_SIZE = 6
+        val BOSS_SKIN_IDS: List<String>
+            get() = CosmeticCatalog.legendarySkins.map { it.id }
     }
 }

@@ -289,6 +289,15 @@ fun SkillsScreen(
                                     },
                                     accent = MaterialTheme.colorScheme.secondary,
                                 )
+                                SkillStatPill(
+                                    label = curStats.powerMetricLabel.uppercase(),
+                                    value = if (nextStats != null) {
+                                        "${curStats.powerValueText} -> ${nextStats.powerValueText}"
+                                    } else {
+                                        curStats.powerValueText
+                                    },
+                                    accent = Color(0xFFFFC845),
+                                )
                             }
                             Spacer(Modifier.width(8.dp))
                             if (upgradeCost == null) {
@@ -311,9 +320,12 @@ fun SkillsScreen(
                                 val canAfford = coins >= upgradeCost
                                 Button(
                                     onClick = { onUpgradeSkill(selectedSkill) },
+                                    enabled = canAfford,
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (canAfford) accent else Color(0xFF1F2B44),
-                                        contentColor = if (canAfford) Color(0xFF061018) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        containerColor = accent,
+                                        contentColor = Color(0xFF061018),
+                                        disabledContainerColor = Color(0xFF1F2B44),
+                                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     ),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
@@ -521,6 +533,7 @@ fun SkillsScreen(
                                             selectedSkill = skill
                                             onUpgradeSkill(skill)
                                         },
+                                        enabled = canAfford,
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (canAfford) accent.copy(alpha = 0.22f) else Color(0xFF0E1526),
                                         border = BorderStroke(

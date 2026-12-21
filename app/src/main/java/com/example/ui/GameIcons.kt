@@ -260,13 +260,15 @@ fun BossCrownIcon(
             close()
         }
         drawPath(path, color = tint)
+        drawPath(path, color = Color.White.copy(alpha = 0.55f), style = Stroke(width = w * 0.05f, join = StrokeJoin.Round))
         drawRoundRect(
             color = tint,
             topLeft = Offset(w * 0.12f, h * 0.82f),
             size = Size(w * 0.76f, h * 0.10f),
             cornerRadius = CornerRadius(h * 0.05f, h * 0.05f),
         )
-        drawCircle(color = jewelColor, radius = w * 0.08f, center = Offset(w * 0.50f, h * 0.58f))
+        drawCircle(color = jewelColor, radius = w * 0.09f, center = Offset(w * 0.50f, h * 0.58f))
+        drawCircle(color = Color.White.copy(alpha = 0.85f), radius = w * 0.032f, center = Offset(w * 0.47f, h * 0.55f))
     }
 }
 
@@ -278,7 +280,7 @@ fun GoldCoinEmblem(modifier: Modifier = Modifier) {
         val c = Offset(size.width * 0.5f, size.height * 0.5f)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFFFF3A1), Color(0xFFFFC845), Color(0xFFB4690E)),
+                colors = listOf(Color(0xFFFFF8C4), Color(0xFFFFC845), Color(0xFF9F5808)),
                 center = Offset(c.x - r * 0.25f, c.y - r * 0.25f),
                 radius = r * 1.4f,
             ),
@@ -286,17 +288,22 @@ fun GoldCoinEmblem(modifier: Modifier = Modifier) {
             center = c,
         )
         drawCircle(
-            color = Color(0xFFFFE793),
-            radius = r * 0.68f,
+            color = Color(0xFFFFF0AE),
+            radius = r * 0.72f,
             center = c,
-            style = Stroke(width = r * 0.14f),
+            style = Stroke(width = r * 0.13f),
         )
         drawLine(
-            color = Color(0xFF9C5506),
+            color = Color(0xFF8C4904),
             start = Offset(c.x, c.y - r * 0.36f),
             end = Offset(c.x, c.y + r * 0.36f),
             strokeWidth = r * 0.20f,
             cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.72f),
+            radius = r * 0.14f,
+            center = Offset(c.x - r * 0.32f, c.y - r * 0.32f),
         )
     }
 }

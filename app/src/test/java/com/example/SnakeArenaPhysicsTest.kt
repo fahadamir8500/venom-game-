@@ -96,7 +96,8 @@ class SnakeArenaPhysicsTest {
         }
 
         assertTrue("Boost speed should exceed cruise speed (${player.speed})", player.speed > 9.5f)
-        assertTrue("Boost should consume mass", player.mass < 12f)
+        assertEquals("Boost must NOT shrink body mass", 12f, player.mass, 0.001f)
+        assertTrue("Boost should consume boost energy (${player.boostEnergy})", player.boostEnergy < 100f)
         assertTrue(player.boosting)
     }
 
@@ -445,11 +446,15 @@ class SnakeArenaPhysicsTest {
         assertTrue("Shield must absorb one fatal collision and keep human alive", player.alive)
         assertEquals("", player.activeSkillId)
 
-        // Verify bots still never collect/activate pickups across 27s of steps, and pickup respawns after 15-25s
+        // Verify normal AI bots never collect/activate player skills across 27s of steps (Boss may use Boss-only abilities)
         player.resetAt(0f, 0f, 0f, 8f)
         player.invulnTimer = 30f
         repeat(540) { sim.step(0.05f) }
-        assertTrue("Bots must never collect or activate any player skills", bots.all { it.activeSkillId.isEmpty() && it.heldSkill == null })
+        assertTrue(
+            "Normal AI bots must never collect or activate any player skills",
+            bots.filterNot { it.isBoss }.all { it.activeSkillId.isEmpty() && it.heldSkill == null },
+        )
+        assertTrue("No AI (including Boss) may hold ground player pickups", bots.all { it.heldSkill == null })
         assertTrue("Collected pickup must respawn after 15-25s", targetPickup.active)
     }
 

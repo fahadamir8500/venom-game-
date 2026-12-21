@@ -119,6 +119,7 @@ class MultiplayerRepository(
         arena: ArenaTheme,
         isPrivate: Boolean,
         maxPlayers: Int = 6,
+        endlessMode: Boolean = false,
     ): Result<MultiplayerRoom> {
         var docPath = "rooms"
         return try {
@@ -129,6 +130,7 @@ class MultiplayerRepository(
             val visibility = if (isPrivate) "private" else "public"
             val mode = if (isPrivate) "private_room" else "multiplayer_battle"
             val memberUids = listOf(uid)
+            val durationSec = if (isPrivate && endlessMode) 0L else 180L
             val roomPayload = mapOf(
                 "roomCode" to roomCode,
                 "hostId" to uid,
@@ -138,7 +140,7 @@ class MultiplayerRepository(
                 "status" to "waiting",
                 "maxPlayers" to maxPlayers.coerceIn(2, 8).toLong(),
                 "memberUids" to memberUids,
-                "matchDurationSec" to 180L,
+                "matchDurationSec" to durationSec,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -168,6 +170,7 @@ class MultiplayerRepository(
                     status = "waiting",
                     maxPlayers = maxPlayers.toLong(),
                     memberUids = memberUids,
+                    matchDurationSec = durationSec,
                 )
             Result.success(created)
         } catch (e: CancellationException) {
@@ -381,6 +384,25 @@ class MultiplayerRepository(
             db.collection("rooms").document(roomCode).update(
                 mapOf(
                     "arenaId" to arena.id,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRoomEndless(roomCode: String, endlessMode: Boolean): Result<Unit> {
+        val docPath = "rooms/$roomCode"
+        return try {
+            requireUserId()
+            db.collection("rooms").document(roomCode).update(
+                mapOf(
+                    "matchDurationSec" to if (endlessMode) 0L else 180L,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()

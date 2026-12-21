@@ -63,6 +63,12 @@ data class BtRespawnEvent(
     val mass: Float,
 )
 
+data class BtLootDropEvent(
+    val x: Float,
+    val z: Float,
+    val coinCount: Int,
+)
+
 data class BluetoothLobbyState(
     val active: Boolean = false,
     val isHost: Boolean = false,
@@ -126,6 +132,8 @@ interface BluetoothController {
         mass: Float,
     )
     fun drainRespawnEvents(): List<BtRespawnEvent>
+    fun sendLootDrop(x: Float, z: Float, coinCount: Int) {}
+    fun drainLootDropEvents(): List<BtLootDropEvent> = emptyList()
     fun hostFinishMatch(winnerUid: String?, winnerName: String?)
     fun resetToWaitingIfHost()
     fun localSessionUid(): String
@@ -188,6 +196,8 @@ class BluetoothMultiplayerManager(
     private val guestClaimQueue = ArrayDeque<Pair<Int, Int>>()
     private val respawnLock = Any()
     private val respawnQueue = ArrayDeque<BtRespawnEvent>()
+    private val lootLock = Any()
+    private val lootQueue = ArrayDeque<BtLootDropEvent>()
     private var localProfileSnapshot: UserProfile? = null
     private var localUid: String = "local_player"
 
@@ -736,6 +746,7 @@ class BluetoothMultiplayerManager(
                             eyeId = f.getOrNull(10)?.ifBlank { "classic_reptile" } ?: "classic_reptile",
                             accessoryId = f.getOrNull(11)?.ifBlank { "none" } ?: "none",
                             trailId = f.getOrNull(12)?.ifBlank { "standard_spark" } ?: "standard_spark",
+                            activeSkill = f.getOrNull(13).orEmpty(),
                             ready = true,
                             posX = f[3].toDoubleOrNull() ?: 0.0,
                             posZ = f[4].toDoubleOrNull() ?: 0.0,
@@ -748,6 +759,14 @@ class BluetoothMultiplayerManager(
                     }
                 }
                 _lobbyState.value = _lobbyState.value.copy(syncedBots = bots)
+            }
+            "LOOT" -> {
+                val lx = parts.getOrNull(1)?.toFloatOrNull() ?: return
+                val lz = parts.getOrNull(2)?.toFloatOrNull() ?: return
+                val count = parts.getOrNull(3)?.toIntOrNull()?.coerceIn(1, 26) ?: return
+                synchronized(lootLock) {
+                    if (lootQueue.size < 24) lootQueue.addLast(BtLootDropEvent(lx, lz, count))
+                }
             }
             "PKP" -> {
                 val payload = parts.getOrNull(1).orEmpty()
@@ -922,7 +941,8 @@ class BluetoothMultiplayerManager(
                 append(if (b.boosting) '1' else '0').append(',')
                 append(clean(b.eyeId)).append(',')
                 append(clean(b.accessoryId)).append(',')
-                append(clean(b.trailId))
+                append(clean(b.trailId)).append(',')
+                append(clean(b.activeSkill))
             }
         }
         hostPeers.values.forEach { peer ->
@@ -1003,6 +1023,27 @@ class BluetoothMultiplayerManager(
         val drained = ArrayList<BtRespawnEvent>(respawnQueue.size)
         while (respawnQueue.isNotEmpty()) {
             drained.add(respawnQueue.removeFirst())
+        }
+        drained
+    }
+
+    override fun sendLootDrop(x: Float, z: Float, coinCount: Int) {
+        val state = _lobbyState.value
+        if (!state.active || !state.isHost || state.status != "playing" || hostPeers.isEmpty()) return
+        val pkt = buildString(40) {
+            append("LOOT|")
+            appendFixed1(x.toDouble()).append('|')
+            appendFixed1(z.toDouble()).append('|')
+            append(coinCount.coerceIn(1, 26))
+        }
+        hostPeers.values.forEach { peer -> enqueueControl(peer, pkt) }
+    }
+
+    override fun drainLootDropEvents(): List<BtLootDropEvent> = synchronized(lootLock) {
+        if (lootQueue.isEmpty()) return emptyList()
+        val drained = ArrayList<BtLootDropEvent>(lootQueue.size)
+        while (lootQueue.isNotEmpty()) {
+            drained.add(lootQueue.removeFirst())
         }
         drained
     }

@@ -60,24 +60,24 @@ class SoundEngine {
         val gain: Double,
         val style: Int, // 0=pop, 1=bell chime, 2=boost whoosh, 3=UI tap, 4=warm chord/bass, 5=collision rumble
         val pan: Double = 0.0, // -1.0 (left) .. +1.0 (right)
+        val priority: Int = 1, // 0=pickup/tap, 1=skill/boost, 2=elim/boss/victory
+        seedHint: Int = 0x2F6E2B1,
     ) {
         var age: Int = -startDelaySamples
         var phase1: Double = 0.0
         var phase2: Double = 0.0
         var phase3: Double = 0.0
         var lpState: Double = 0.0
+        var noiseSeed: Int = if (seedHint == 0) 0x517CC1B7 else seedHint
+        // Written by game thread, read by audio thread (no torn writes)
+        @Volatile var evictRequested: Boolean = false
+        // Owned strictly by the audio thread
         var evictFadeTotal: Int = 0
         var evictFadeElapsed: Int = 0
-
-        fun beginQuickFadeOut(fadeSamples: Int) {
-            if (evictFadeTotal == 0) {
-                evictFadeTotal = fadeSamples.coerceAtLeast(32)
-                evictFadeElapsed = 0
-            }
-        }
+        var doneOnAudioThread: Boolean = false
 
         fun isFinished(): Boolean =
-            age >= durationSamples || (evictFadeTotal > 0 && evictFadeElapsed >= evictFadeTotal)
+            doneOnAudioThread || age >= durationSamples || (evictFadeTotal > 0 && evictFadeElapsed >= evictFadeTotal)
     }
 
     fun startMusic() {
@@ -187,6 +187,7 @@ class SoundEngine {
             var smoothMatchBlend = 0.0
             var smoothBoostEnv = 0.0
             var smoothBossWarn = 0.0
+            var smoothPolyScale = 1.0
             var bossDronePhaseA = 0.0
             var bossDronePhaseB = 0.0
             var bossDronePhaseC = 0.0
@@ -214,6 +215,7 @@ class SoundEngine {
 
             val attackSamples = sampleRate * 0.008
             val releaseSamples = sampleRate * 0.014
+            val evictFadeSamples = ms(12)
             var idleChunks = 0
 
             while (!isReleased && !Thread.currentThread().isInterrupted) {
@@ -282,8 +284,8 @@ class SoundEngine {
                         activePlayingCount++
                     }
                 }
-                val sfxPolyScale = if (activePlayingCount > 1) {
-                    1.0 / sqrt(activePlayingCount.toDouble())
+                val targetPolyScale = if (activePlayingCount > 1) {
+                    (1.0 / sqrt(activePlayingCount.toDouble())).coerceAtLeast(0.32)
                 } else {
                     1.0
                 }
@@ -293,6 +295,8 @@ class SoundEngine {
                     smoothMatchBlend += (targetMatchBlend - smoothMatchBlend) * 0.0004
                     smoothBoostEnv += (targetBoost - smoothBoostEnv) * 0.0030
                     smoothBossWarn += (targetWarn - smoothBossWarn) * 0.00035
+                    // Smooth per-sample polyphony scaling prevents zipper/click jumps on rapid deaths
+                    smoothPolyScale += (targetPolyScale - smoothPolyScale) * 0.0022
 
                     // Fast xorshift white noise source (-1..+1)
                     noiseSeed = noiseSeed xor (noiseSeed shl 13)
@@ -426,10 +430,18 @@ class SoundEngine {
                             val v = voicesScratch[vIdx]
                             val age = v.age
                             v.age = age + 1
+                            if (v.evictRequested && v.evictFadeTotal == 0) {
+                                v.evictFadeTotal = evictFadeSamples
+                                v.evictFadeElapsed = 0
+                            }
                             if (v.evictFadeTotal > 0) {
                                 v.evictFadeElapsed = v.evictFadeElapsed + 1
                             }
-                            if (age < 0 || v.isFinished()) continue
+                            if (age < 0) continue
+                            if (v.age >= v.durationSamples || (v.evictFadeTotal > 0 && v.evictFadeElapsed >= v.evictFadeTotal)) {
+                                v.doneOnAudioThread = true
+                                continue
+                            }
 
                             val p = age.toDouble() / v.durationSamples
                             val freq = v.freqStart + (v.freqEnd - v.freqStart) * p
@@ -460,21 +472,29 @@ class SoundEngine {
                                     val env = attack * release * exp(-p * 4.2)
                                     (sin(v.phase1) * 0.70 + sin(v.phase2) * 0.22 + sin(v.phase3) * 0.08) * env
                                 }
-                                2 -> { // Smooth boost ignition whoosh
+                                2 -> { // Smooth boost ignition whoosh (per-voice uncorrelated noise)
                                     v.phase2 = (v.phase2 + twoPi * (freq * 1.5) / sampleRate) % twoPi
-                                    v.lpState += (whiteL - v.lpState) * 0.07
+                                    v.noiseSeed = v.noiseSeed xor (v.noiseSeed shl 13)
+                                    v.noiseSeed = v.noiseSeed xor (v.noiseSeed ushr 17)
+                                    v.noiseSeed = v.noiseSeed xor (v.noiseSeed shl 5)
+                                    val vn = (v.noiseSeed and 0xFFFF) / 32768.0 - 1.0
+                                    v.lpState += (vn - v.lpState) * 0.07
                                     val env = attack * release * sin(PI * p)
-                                    (sin(v.phase1) * 0.48 + sin(v.phase2) * 0.20 + v.lpState * 0.32) * env
+                                    (sin(v.phase1) * 0.48 + sin(v.phase2) * 0.20 + v.lpState * 0.30) * env
                                 }
                                 3 -> { // Soft clean UI wood/glass tap
                                     v.phase2 = (v.phase2 + twoPi * (freq * 2.0) / sampleRate) % twoPi
                                     val env = attack * release * exp(-p * 5.2)
                                     (sin(v.phase1) * 0.88 + sin(v.phase2) * 0.12) * env
                                 }
-                                5 -> { // Warm deep collision thump (heavily smoothed noise)
-                                    v.lpState += (whiteL - v.lpState) * 0.045
-                                    val env = attack * release * exp(-p * 3.2)
-                                    (v.lpState * 0.50 + sin(v.phase1) * 0.50) * env
+                                5 -> { // Warm deep collision thump (per-voice uncorrelated noise prevents rumble saturation)
+                                    v.noiseSeed = v.noiseSeed xor (v.noiseSeed shl 13)
+                                    v.noiseSeed = v.noiseSeed xor (v.noiseSeed ushr 17)
+                                    v.noiseSeed = v.noiseSeed xor (v.noiseSeed shl 5)
+                                    val vn = (v.noiseSeed and 0xFFFF) / 32768.0 - 1.0
+                                    v.lpState += (vn - v.lpState) * 0.045
+                                    val env = attack * release * exp(-p * 3.4)
+                                    (v.lpState * 0.44 + sin(v.phase1) * 0.56) * env
                                 }
                                 else -> { // Rich warm horn / chord / sub impact
                                     v.phase2 = (v.phase2 + twoPi * (freq * 1.498) / sampleRate) % twoPi
@@ -482,7 +502,7 @@ class SoundEngine {
                                     val env = attack * release * exp(-p * 2.6)
                                     (sin(v.phase1) * 0.54 + sin(v.phase2) * 0.22 + sin(v.phase3) * 0.24) * env
                                 }
-                            } * v.gain * evictGain * sfxMaster * sfxPolyScale
+                            } * v.gain * evictGain * sfxMaster * smoothPolyScale
 
                             val gainL = (0.72 - 0.36 * v.pan).coerceIn(0.24, 1.0)
                             val gainR = (0.72 + 0.36 * v.pan).coerceIn(0.24, 1.0)
@@ -554,13 +574,13 @@ class SoundEngine {
         return rebuilt
     }
 
-    // Keeps normal audio 100% distortion-free below 0.78, and softly compresses peaks above 0.78
+    // Keeps normal audio 100% distortion-free below 0.72, and softly compresses peaks above 0.72
     private fun softLimitSample(x: Double): Double {
         val ax = abs(x)
-        if (ax <= 0.78) return x
-        val excess = ax - 0.78
-        val compressed = 0.78 + (0.17 * excess) / (0.17 + excess)
-        return sign(x) * compressed.coerceAtMost(0.95)
+        if (ax <= 0.72) return x
+        val excess = ax - 0.72
+        val compressed = 0.72 + (0.20 * excess) / (0.20 + excess)
+        return sign(x) * compressed.coerceAtMost(0.92)
     }
 
     fun setPaused(paused: Boolean) {
@@ -664,17 +684,18 @@ class SoundEngine {
         }
         if (isPlayer) {
             enqueueVoices(
-                SynthVoice(0, ms(240), 170.0, 60.0, 0.26, style = 5, pan = 0.0),
-                SynthVoice(0, ms(200), 293.66, 220.0, 0.22, style = 4, pan = -0.2),
-                SynthVoice(ms(110), ms(280), 220.0, 146.83, 0.22, style = 4, pan = 0.2),
-                SynthVoice(ms(220), ms(440), 146.83, 82.41, 0.24, style = 4, pan = 0.0),
+                SynthVoice(0, ms(240), 170.0, 60.0, 0.23, style = 5, pan = 0.0, priority = 2, seedHint = 0x1A2B3C4D),
+                SynthVoice(0, ms(200), 293.66, 220.0, 0.20, style = 4, pan = -0.2, priority = 2),
+                SynthVoice(ms(110), ms(280), 220.0, 146.83, 0.20, style = 4, pan = 0.2, priority = 2),
+                SynthVoice(ms(220), ms(420), 146.83, 82.41, 0.21, style = 4, pan = 0.0, priority = 2),
             )
         } else {
+            val seed = (now and 0x7FFFFFFFL).toInt() xor 0x3D1F9B27
             enqueueVoices(
-                SynthVoice(0, ms(130), 210.0, 92.0, 0.20, style = 5, pan = 0.0),
-                SynthVoice(0, ms(120), 523.25, 523.25, 0.20, style = 1, pan = -0.28),
-                SynthVoice(ms(55), ms(130), 659.25, 659.25, 0.20, style = 1, pan = 0.28),
-                SynthVoice(ms(110), ms(240), 783.99, 788.0, 0.22, style = 1, pan = 0.0),
+                SynthVoice(0, ms(125), 210.0, 92.0, 0.17, style = 5, pan = 0.0, priority = 2, seedHint = seed),
+                SynthVoice(0, ms(115), 523.25, 523.25, 0.18, style = 1, pan = -0.26, priority = 2),
+                SynthVoice(ms(55), ms(125), 659.25, 659.25, 0.18, style = 1, pan = 0.26, priority = 2),
+                SynthVoice(ms(110), ms(220), 783.99, 788.0, 0.19, style = 1, pan = 0.0, priority = 2),
             )
         }
     }
@@ -772,17 +793,46 @@ class SoundEngine {
         if (isReleased) return
         ensureMixerStarted()
         synchronized(voiceLock) {
-            var activeCount = activeVoices.count { it.evictFadeTotal == 0 }
-            for (idx in activeVoices.indices) {
-                if (activeCount + voices.size <= 16) break
-                val existing = activeVoices[idx]
-                if (existing.evictFadeTotal == 0) {
-                    existing.beginQuickFadeOut(ms(6))
-                    activeCount--
+            // Remove already-finished voices before checking headroom
+            for (idx in activeVoices.size - 1 downTo 0) {
+                if (activeVoices[idx].isFinished()) {
+                    activeVoices.removeAt(idx)
                 }
             }
-            while (activeVoices.size + voices.size > 24 && activeVoices.isNotEmpty()) {
-                activeVoices.removeAt(0)
+            var liveCount = activeVoices.count { !it.evictRequested }
+            // Gracefully fade out lowest-priority voices first (never hard-cut an active waveform)
+            val targetMaxLive = 20
+            if (liveCount + voices.size > targetMaxLive) {
+                for (prio in 0..1) {
+                    for (idx in activeVoices.indices) {
+                        if (liveCount + voices.size <= targetMaxLive) break
+                        val existing = activeVoices[idx]
+                        if (!existing.evictRequested && existing.priority == prio) {
+                            existing.evictRequested = true
+                            liveCount--
+                        }
+                    }
+                }
+            }
+            // If still over budget with high-priority voices, fade oldest high-priority ones too
+            if (liveCount + voices.size > 24) {
+                for (idx in activeVoices.indices) {
+                    if (liveCount + voices.size <= 24) break
+                    val existing = activeVoices[idx]
+                    if (!existing.evictRequested) {
+                        existing.evictRequested = true
+                        liveCount--
+                    }
+                }
+            }
+            // Absolute hard cap only allows dropping already-evicting or lowest-priority voices
+            while (activeVoices.size + voices.size > 32 && activeVoices.isNotEmpty()) {
+                val dropIdx = activeVoices.indexOfFirst { it.isFinished() }
+                    .takeIf { it >= 0 }
+                    ?: activeVoices.indexOfFirst { it.evictRequested }
+                        .takeIf { it >= 0 }
+                    ?: 0
+                activeVoices.removeAt(dropIdx)
             }
             for (v in voices) {
                 activeVoices.add(v)

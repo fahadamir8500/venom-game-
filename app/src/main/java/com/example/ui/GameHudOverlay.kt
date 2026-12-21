@@ -226,7 +226,7 @@ fun GameplayScreen(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val px = (hud.bossScreenNormX.coerceIn(0.08f, 0.92f) * constraints.maxWidth)
                 val py = (hud.bossScreenNormY.coerceIn(0.14f, 0.86f) * constraints.maxHeight)
-                val badgeOffsetX = with(LocalDensity.current) { 30.dp.toPx() }
+                val badgeOffsetX = with(LocalDensity.current) { if (isSlayerBadge) 60.dp.toPx() else 30.dp.toPx() }
                 val badgeOffsetY = with(LocalDensity.current) { 18.dp.toPx() }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -235,14 +235,14 @@ fun GameplayScreen(
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                x = (px - badgeOffsetX).roundToInt().coerceIn(8, (constraints.maxWidth - 120).coerceAtLeast(8)),
+                                x = (px - badgeOffsetX).roundToInt().coerceIn(8, (constraints.maxWidth - if (isSlayerBadge) 172 else 120).coerceAtLeast(8)),
                                 y = (py - badgeOffsetY).roundToInt().coerceIn(8, (constraints.maxHeight - 48).coerceAtLeast(8)),
                             )
                         }
                         .testTag("boss_floating_label"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -252,13 +252,14 @@ fun GameplayScreen(
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
-                            text = "BOSS",
+                            text = if (isSlayerBadge) "BOSS DEFEATED" else "BOSS",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp,
+                                letterSpacing = 0.8.sp,
                             ),
-                            color = Color(0xFFFFD54F),
+                            color = if (isSlayerBadge) Color(0xFF6EF5C8) else Color(0xFFFFD54F),
+                            maxLines = 1,
                         )
                     }
                 }

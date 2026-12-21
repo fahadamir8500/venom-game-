@@ -100,7 +100,8 @@ object AiController {
                         val proj = sx * dx + sz * dz
                         if (proj > 0f && proj < lookahead) {
                             val perpSq = distSq - proj * proj
-                            val safeR = bot.bodyRadius + seg.radius + 1.3f
+                            val humanPad = if (other.isPlayer || other.isHumanOpponent) 1.75f else 1.3f
+                            val safeR = bot.bodyRadius + seg.radius + humanPad
                             if (perpSq < safeR * safeR) {
                                 clearance = minOf(clearance, proj)
                                 if (abs(offset) < 0.5f && proj < lookahead * 0.72f) {

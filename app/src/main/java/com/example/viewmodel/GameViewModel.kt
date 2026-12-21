@@ -138,15 +138,18 @@ class GameViewModel(
 
     private val liveMusicVolumeOverride = MutableStateFlow<Float?>(null)
     private val liveSfxVolumeOverride = MutableStateFlow<Float?>(null)
+    private val liveSkillLevelsOverride = MutableStateFlow<Map<SkillType, Int>?>(null)
 
     val settings: StateFlow<AppSettings> = combine(
         settingsRepository.settingsFlow,
         liveMusicVolumeOverride,
         liveSfxVolumeOverride,
-    ) { stored, musicOverride, sfxOverride ->
+        liveSkillLevelsOverride,
+    ) { stored, musicOverride, sfxOverride, skillOverride ->
         stored.copy(
             musicVolume = musicOverride ?: stored.musicVolume,
             sfxVolume = sfxOverride ?: stored.sfxVolume,
+            skillLevels = skillOverride ?: stored.skillLevels,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
@@ -604,6 +607,7 @@ class GameViewModel(
             trailId = profile.equippedTrail,
             remotePlayers = roomPlayersState.value,
             matchSeed = room.roomCode.hashCode().toLong(),
+            privateEndlessMode = mode == GameMode.PRIVATE_ROOM && room.matchDurationSec <= 0L,
         )
         _hudSnapshot.value = simulation.buildHudSnapshot()
         renderer.requestCameraSnap()
@@ -802,7 +806,13 @@ class GameViewModel(
                             mass = ev.mass,
                         )
                     }
+                    bluetoothManager.drainLootDropEvents().forEach { loot ->
+                        simulation.spawnRemoteLootDrop(loot.x, loot.z, loot.coinCount)
+                    }
                     if (isHost) {
+                        simulation.drainLootDropEvents().forEach { loot ->
+                            bluetoothManager.sendLootDrop(loot.x, loot.z, loot.coinCount)
+                        }
                         bluetoothManager.drainGuestPickupClaims().forEach { (id, epoch) ->
                             simulation.applyHostPickupClaim(id, epoch)
                         }
@@ -1015,7 +1025,7 @@ class GameViewModel(
         if (shopActionInFlight || !skill.isGrantable) return
         soundEngine.playButtonTap()
         val profile = (profileState.value as? UiState.Success)?.data ?: return
-        val currentLevels = settings.value.skillLevels
+        val currentLevels = liveSkillLevelsOverride.value ?: settings.value.skillLevels
         val currentLevel = (currentLevels[skill] ?: 0).coerceIn(0, SkillCatalog.MAX_LEVEL)
         val cost = SkillCatalog.upgradeCostCoins(skill, currentLevel)
         if (cost == null) {
@@ -1033,18 +1043,20 @@ class GameViewModel(
                     .onSuccess {
                         val nextLevel = currentLevel + 1
                         val updated = currentLevels.toMutableMap().apply { put(skill, nextLevel) }
-                        settingsRepository.updateSkillLevels(updated)
+                        liveSkillLevelsOverride.value = updated
                         simulation.playerSkillLevels = updated
+                        settingsRepository.updateSkillLevels(updated)
                         if (_onlineUserId.value != null) {
                             onlinePlayerRepo?.spendCoins(profile, cost.toLong())
                         }
                         renderer.sceneMode = RenderSceneMode.SKILL_PREVIEW
                         renderer.previewSkillId = skill.id
                         soundEngine.playDailyReward()
+                        val upgradedStats = SkillCatalog.statsFor(skill, nextLevel)
                         _statusMessage.value = if (currentLevel == 0) {
-                            "${skill.displayName} unlocked at Lv.1!"
+                            "${skill.displayName} unlocked at Lv.1 (${upgradedStats.powerValueText})!"
                         } else {
-                            "${skill.displayName} upgraded to Lv.$nextLevel!"
+                            "${skill.displayName} upgraded to Lv.$nextLevel (${upgradedStats.powerValueText})!"
                         }
                     }
                     .onFailure {
@@ -1239,7 +1251,7 @@ class GameViewModel(
         }
     }
 
-    fun createPrivateRoom() {
+    fun createPrivateRoom(endlessMode: Boolean = false) {
         soundEngine.playButtonTap()
         val repo = onlineMultiplayerRepo ?: run {
             _statusMessage.value = "Sign in with Google to create online rooms"
@@ -1248,7 +1260,7 @@ class GameViewModel(
         val profile = (profileState.value as? UiState.Success)?.data ?: return
         _multiplayerBusy.value = true
         viewModelScope.launch {
-            repo.createRoom(profile, _selectedArena.value, isPrivate = true, maxPlayers = 8)
+            repo.createRoom(profile, _selectedArena.value, isPrivate = true, maxPlayers = 8, endlessMode = endlessMode)
                 .onSuccess { room -> _activeRoomCode.value = room.roomCode }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not create room" }
             _multiplayerBusy.value = false
@@ -1284,6 +1296,14 @@ class GameViewModel(
         soundEngine.playButtonTap()
         viewModelScope.launch {
             onlineMultiplayerRepo?.updateRoomArena(code, arena)
+        }
+    }
+
+    fun changeRoomEndless(endlessMode: Boolean) {
+        val code = _activeRoomCode.value ?: return
+        soundEngine.playButtonTap()
+        viewModelScope.launch {
+            onlineMultiplayerRepo?.updateRoomEndless(code, endlessMode)
         }
     }
 

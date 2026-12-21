@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -738,119 +739,181 @@ private fun SkinPatternSwatch(
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF080D18),
+        color = Color(0xFF070C17),
         border = BorderStroke(
-            width = if (isLegendary) 1.75.dp else 1.25.dp,
-            color = if (isLegendary) Color(0xFFFFC845) else secondary.copy(alpha = 0.7f),
+            width = if (isLegendary) 2.dp else 1.4.dp,
+            color = if (isLegendary) secondary else secondary.copy(alpha = 0.78f),
         ),
         modifier = Modifier.size(50.dp),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            // Deep radial studio backdrop matching the actual skin hue
             drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(primary, primary.copy(alpha = 0.78f), Color(0xFF090E1A)),
-                    start = Offset.Zero,
-                    end = Offset(w, h),
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primary.copy(alpha = 0.98f),
+                        primary.copy(alpha = 0.72f),
+                        Color(0xFF070C16),
+                    ),
+                    center = Offset(w * 0.34f, h * 0.30f),
+                    radius = w * 0.95f,
                 )
             )
+            // Subtle curved serpent scale sheen highlight across the top-left
+            drawOval(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.28f), Color.Transparent),
+                    start = Offset(w * 0.1f, h * 0.05f),
+                    end = Offset(w * 0.65f, h * 0.55f),
+                ),
+                topLeft = Offset(w * 0.08f, h * 0.06f),
+                size = Size(w * 0.72f, h * 0.42f),
+            )
             when (patternType) {
-                1 -> {
-                    val p = Path().apply {
-                        moveTo(w * 0.18f, h * 0.62f)
-                        lineTo(w * 0.50f, h * 0.30f)
-                        lineTo(w * 0.82f, h * 0.62f)
+                0 -> {
+                    // Classic/Chrome layered diamond serpent scales
+                    val scalePath = Path().apply {
+                        moveTo(w * 0.50f, h * 0.16f)
+                        lineTo(w * 0.78f, h * 0.42f)
+                        lineTo(w * 0.50f, h * 0.68f)
+                        lineTo(w * 0.22f, h * 0.42f)
+                        close()
                     }
-                    drawPath(p, color = secondary, style = Stroke(width = 5f, cap = StrokeCap.Round))
+                    drawPath(scalePath, color = secondary.copy(alpha = 0.45f))
+                    drawPath(scalePath, color = secondary, style = Stroke(width = 3.2f, cap = StrokeCap.Round))
+                    drawLine(Color.White.copy(alpha = 0.68f), Offset(w * 0.28f, h * 0.76f), Offset(w * 0.72f, h * 0.76f), strokeWidth = 3f, cap = StrokeCap.Round)
+                }
+                1 -> {
+                    // Cobra / Imperial Gold twin chevron armor plates
+                    val topChev = Path().apply {
+                        moveTo(w * 0.16f, h * 0.54f)
+                        lineTo(w * 0.50f, h * 0.20f)
+                        lineTo(w * 0.84f, h * 0.54f)
+                    }
+                    val lowChev = Path().apply {
+                        moveTo(w * 0.22f, h * 0.78f)
+                        lineTo(w * 0.50f, h * 0.50f)
+                        lineTo(w * 0.78f, h * 0.78f)
+                    }
+                    drawPath(topChev, color = secondary, style = Stroke(width = 5f, cap = StrokeCap.Round))
+                    drawPath(lowChev, color = Color.White.copy(alpha = 0.65f), style = Stroke(width = 3.2f, cap = StrokeCap.Round))
                 }
                 2 -> {
-                    drawLine(secondary, Offset(w * 0.14f, h * 0.35f), Offset(w * 0.86f, h * 0.35f), strokeWidth = 4f, cap = StrokeCap.Round)
-                    drawLine(secondary, Offset(w * 0.14f, h * 0.66f), Offset(w * 0.62f, h * 0.66f), strokeWidth = 4f, cap = StrokeCap.Round)
-                    drawCircle(secondary, radius = 5f, center = Offset(w * 0.78f, h * 0.66f))
+                    // Cyber / Hyper Neon circuit traces & node
+                    drawLine(secondary, Offset(w * 0.14f, h * 0.34f), Offset(w * 0.62f, h * 0.34f), strokeWidth = 4f, cap = StrokeCap.Round)
+                    drawLine(secondary, Offset(w * 0.62f, h * 0.34f), Offset(w * 0.78f, h * 0.50f), strokeWidth = 4f, cap = StrokeCap.Round)
+                    drawLine(Color.White.copy(alpha = 0.8f), Offset(w * 0.14f, h * 0.68f), Offset(w * 0.64f, h * 0.68f), strokeWidth = 3.6f, cap = StrokeCap.Round)
+                    drawCircle(secondary, radius = 5.5f, center = Offset(w * 0.78f, h * 0.68f))
+                    drawCircle(Color.White, radius = 2.4f, center = Offset(w * 0.78f, h * 0.68f))
                 }
                 3 -> {
-                    drawLine(Color.White.copy(alpha = 0.85f), Offset(w * 0.15f, h * 0.80f), Offset(w * 0.82f, h * 0.18f), strokeWidth = 6f, cap = StrokeCap.Round)
-                    drawLine(secondary.copy(alpha = 0.6f), Offset(w * 0.36f, h * 0.88f), Offset(w * 0.88f, h * 0.38f), strokeWidth = 3f, cap = StrokeCap.Round)
+                    // Molten Magma / Void Nebula glowing diagonal fissures
+                    drawLine(secondary.copy(alpha = 0.5f), Offset(w * 0.14f, h * 0.82f), Offset(w * 0.82f, h * 0.16f), strokeWidth = 9f, cap = StrokeCap.Round)
+                    drawLine(Color.White.copy(alpha = 0.88f), Offset(w * 0.16f, h * 0.80f), Offset(w * 0.80f, h * 0.18f), strokeWidth = 4.2f, cap = StrokeCap.Round)
+                    drawLine(secondary, Offset(w * 0.38f, h * 0.88f), Offset(w * 0.88f, h * 0.38f), strokeWidth = 3.2f, cap = StrokeCap.Round)
                 }
                 4 -> {
-                    val p = Path().apply {
-                        moveTo(w * 0.24f, h * 0.80f)
-                        lineTo(w * 0.42f, h * 0.24f)
-                        lineTo(w * 0.55f, h * 0.56f)
-                        lineTo(w * 0.72f, h * 0.20f)
+                    // Inferno Blaze layered flame crest
+                    val flame = Path().apply {
+                        moveTo(w * 0.22f, h * 0.80f)
+                        lineTo(w * 0.38f, h * 0.30f)
+                        lineTo(w * 0.50f, h * 0.56f)
+                        lineTo(w * 0.64f, h * 0.18f)
                         lineTo(w * 0.80f, h * 0.80f)
+                        close()
                     }
-                    drawPath(p, color = secondary, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
+                    drawPath(flame, color = secondary.copy(alpha = 0.45f))
+                    drawPath(flame, color = secondary, style = Stroke(width = 3.8f, cap = StrokeCap.Round))
+                    drawCircle(Color(0xFFFFF3B0), radius = 4.5f, center = Offset(w * 0.52f, h * 0.66f))
                 }
                 5 -> {
-                    drawLine(secondary, Offset(w * 0.50f, h * 0.16f), Offset(w * 0.50f, h * 0.84f), strokeWidth = 3.5f, cap = StrokeCap.Round)
-                    drawLine(secondary, Offset(w * 0.18f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), strokeWidth = 3.5f, cap = StrokeCap.Round)
-                    drawLine(Color.White.copy(alpha = 0.8f), Offset(w * 0.26f, h * 0.26f), Offset(w * 0.74f, h * 0.74f), strokeWidth = 2.5f)
+                    // Glacier Frost faceted crystal star
+                    drawLine(secondary, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.86f), strokeWidth = 3.8f, cap = StrokeCap.Round)
+                    drawLine(secondary, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.84f, h * 0.50f), strokeWidth = 3.8f, cap = StrokeCap.Round)
+                    drawLine(Color.White.copy(alpha = 0.85f), Offset(w * 0.26f, h * 0.26f), Offset(w * 0.74f, h * 0.74f), strokeWidth = 2.6f, cap = StrokeCap.Round)
+                    drawLine(Color.White.copy(alpha = 0.85f), Offset(w * 0.74f, h * 0.26f), Offset(w * 0.26f, h * 0.74f), strokeWidth = 2.6f, cap = StrokeCap.Round)
+                    drawCircle(Color.White, radius = 4f, center = Offset(w * 0.50f, h * 0.50f))
                 }
                 6 -> {
-                    drawCircle(color = Color(0xFF04060D), radius = w * 0.28f, center = Offset(w * 0.50f, h * 0.50f))
-                    drawCircle(color = secondary, radius = w * 0.29f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = 3.5f))
+                    // Shadow Eclipse glowing corona ring
+                    drawCircle(color = secondary.copy(alpha = 0.35f), radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f))
+                    drawCircle(color = Color(0xFF04060D), radius = w * 0.26f, center = Offset(w * 0.50f, h * 0.50f))
+                    drawCircle(color = secondary, radius = w * 0.28f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = 3.8f))
+                    drawCircle(color = Color.White, radius = 2.8f, center = Offset(w * 0.70f, h * 0.30f))
                 }
                 7 -> {
+                    // Lightning Volt energized bolt
                     val bolt = Path().apply {
                         moveTo(w * 0.58f, h * 0.14f)
-                        lineTo(w * 0.34f, h * 0.52f)
-                        lineTo(w * 0.54f, h * 0.52f)
-                        lineTo(w * 0.40f, h * 0.86f)
+                        lineTo(w * 0.30f, h * 0.54f)
+                        lineTo(w * 0.54f, h * 0.54f)
+                        lineTo(w * 0.38f, h * 0.88f)
                     }
-                    drawPath(bolt, color = secondary, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
+                    drawPath(bolt, color = secondary.copy(alpha = 0.45f), style = Stroke(width = 8.5f, cap = StrokeCap.Round))
+                    drawPath(bolt, color = Color.White, style = Stroke(width = 3.6f, cap = StrokeCap.Round))
                 }
                 8 -> {
-                    drawCircle(secondary, radius = 6.5f, center = Offset(w * 0.34f, h * 0.36f))
-                    drawCircle(secondary, radius = 5f, center = Offset(w * 0.68f, h * 0.44f))
-                    drawCircle(secondary.copy(alpha = 0.85f), radius = 6f, center = Offset(w * 0.48f, h * 0.70f))
+                    // Toxic Acid glowing bio orbs
+                    drawCircle(secondary, radius = 7.2f, center = Offset(w * 0.34f, h * 0.36f))
+                    drawCircle(Color.White.copy(alpha = 0.65f), radius = 2.4f, center = Offset(w * 0.31f, h * 0.32f))
+                    drawCircle(secondary, radius = 5.6f, center = Offset(w * 0.70f, h * 0.44f))
+                    drawCircle(secondary.copy(alpha = 0.9f), radius = 6.2f, center = Offset(w * 0.48f, h * 0.72f))
                 }
                 9 -> {
-                    drawCircle(secondary.copy(alpha = 0.45f), radius = w * 0.30f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = 2.5f))
-                    drawCircle(Color.White, radius = 3.5f, center = Offset(w * 0.30f, h * 0.28f))
-                    drawCircle(secondary, radius = 4.2f, center = Offset(w * 0.68f, h * 0.34f))
-                    drawCircle(Color.White, radius = 3.0f, center = Offset(w * 0.58f, h * 0.72f))
+                    // Astral Galaxy orbit ring & stars
+                    drawCircle(secondary.copy(alpha = 0.55f), radius = w * 0.30f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = 2.8f))
+                    drawCircle(Color.White, radius = 3.6f, center = Offset(w * 0.28f, h * 0.28f))
+                    drawCircle(secondary, radius = 4.6f, center = Offset(w * 0.68f, h * 0.34f))
+                    drawCircle(Color(0xFF38BDF8), radius = 3.8f, center = Offset(w * 0.56f, h * 0.72f))
                 }
                 10 -> {
-                    // Zamo golden dragon crest & energy waves
-                    val crest = Path().apply {
-                        moveTo(w * 0.20f, h * 0.24f)
-                        lineTo(w * 0.38f, h * 0.48f)
-                        lineTo(w * 0.50f, h * 0.18f)
-                        lineTo(w * 0.62f, h * 0.48f)
-                        lineTo(w * 0.80f, h * 0.24f)
+                    // Zamo — Imperial Astral Dragon (void indigo + celestial gold crest + astral cyan core)
+                    val crown = Path().apply {
+                        moveTo(w * 0.16f, h * 0.58f)
+                        lineTo(w * 0.24f, h * 0.24f)
+                        lineTo(w * 0.40f, h * 0.44f)
+                        lineTo(w * 0.50f, h * 0.16f)
+                        lineTo(w * 0.60f, h * 0.44f)
+                        lineTo(w * 0.76f, h * 0.24f)
+                        lineTo(w * 0.84f, h * 0.58f)
+                        close()
                     }
-                    drawPath(crest, color = secondary, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
-                    drawLine(Color(0xFFFFF3B0), Offset(w * 0.18f, h * 0.74f), Offset(w * 0.82f, h * 0.74f), strokeWidth = 4f, cap = StrokeCap.Round)
+                    drawPath(crown, color = secondary.copy(alpha = 0.42f))
+                    drawPath(crown, color = secondary, style = Stroke(width = 3.8f, cap = StrokeCap.Round))
+                    drawLine(Color(0xFF22F0FF), Offset(w * 0.18f, h * 0.76f), Offset(w * 0.82f, h * 0.76f), strokeWidth = 4.2f, cap = StrokeCap.Round)
+                    drawCircle(Color(0xFF22F0FF), radius = 4.2f, center = Offset(w * 0.50f, h * 0.46f))
                 }
                 11 -> {
-                    // Lishu cyber dragon circuit armor
-                    drawLine(Color(0xFFFFD54F), Offset(w * 0.18f, h * 0.30f), Offset(w * 0.52f, h * 0.30f), strokeWidth = 3.5f, cap = StrokeCap.Round)
-                    drawLine(Color(0xFFFFD54F), Offset(w * 0.52f, h * 0.30f), Offset(w * 0.68f, h * 0.55f), strokeWidth = 3.5f, cap = StrokeCap.Round)
-                    drawLine(secondary, Offset(w * 0.22f, h * 0.72f), Offset(w * 0.82f, h * 0.72f), strokeWidth = 4.5f, cap = StrokeCap.Round)
-                    drawCircle(Color(0xFFFFD54F), radius = 4.5f, center = Offset(w * 0.76f, h * 0.34f))
+                    // Lishu — Obsidian Cyber Emerald Dragon armor & glowing circuit
+                    drawLine(secondary, Offset(w * 0.18f, h * 0.32f), Offset(w * 0.52f, h * 0.32f), strokeWidth = 4f, cap = StrokeCap.Round)
+                    drawLine(secondary, Offset(w * 0.52f, h * 0.32f), Offset(w * 0.68f, h * 0.54f), strokeWidth = 4f, cap = StrokeCap.Round)
+                    drawLine(Color(0xFFB9FFD1), Offset(w * 0.20f, h * 0.74f), Offset(w * 0.82f, h * 0.74f), strokeWidth = 4.2f, cap = StrokeCap.Round)
+                    drawCircle(secondary, radius = 5.5f, center = Offset(w * 0.76f, h * 0.34f))
+                    drawCircle(Color.White, radius = 2.2f, center = Offset(w * 0.76f, h * 0.34f))
                 }
                 12 -> {
-                    // Zaman emerald dragon spikes & gold armor trim
+                    // Zaman — Obsidian Crimson-Magma Dragon spikes & glowing amber spine
                     val spikes = Path().apply {
-                        moveTo(w * 0.16f, h * 0.68f)
-                        lineTo(w * 0.34f, h * 0.24f)
-                        lineTo(w * 0.50f, h * 0.58f)
-                        lineTo(w * 0.66f, h * 0.22f)
-                        lineTo(w * 0.84f, h * 0.68f)
+                        moveTo(w * 0.14f, h * 0.68f)
+                        lineTo(w * 0.32f, h * 0.22f)
+                        lineTo(w * 0.50f, h * 0.56f)
+                        lineTo(w * 0.68f, h * 0.20f)
+                        lineTo(w * 0.86f, h * 0.68f)
                     }
-                    drawPath(spikes, color = Color(0xFFFFD166), style = Stroke(width = 4.2f, cap = StrokeCap.Round))
-                    drawLine(secondary, Offset(w * 0.20f, h * 0.78f), Offset(w * 0.80f, h * 0.78f), strokeWidth = 4f, cap = StrokeCap.Round)
+                    drawPath(spikes, color = secondary, style = Stroke(width = 4.8f, cap = StrokeCap.Round))
+                    drawLine(Color(0xFFFFA726), Offset(w * 0.18f, h * 0.78f), Offset(w * 0.82f, h * 0.78f), strokeWidth = 4.4f, cap = StrokeCap.Round)
                 }
                 else -> {
                     val d = Path().apply {
-                        moveTo(w * 0.50f, h * 0.22f)
-                        lineTo(w * 0.74f, h * 0.50f)
-                        lineTo(w * 0.50f, h * 0.78f)
-                        lineTo(w * 0.26f, h * 0.50f)
+                        moveTo(w * 0.50f, h * 0.20f)
+                        lineTo(w * 0.76f, h * 0.50f)
+                        lineTo(w * 0.50f, h * 0.80f)
+                        lineTo(w * 0.24f, h * 0.50f)
                         close()
                     }
+                    drawPath(d, color = secondary.copy(alpha = 0.32f))
                     drawPath(d, color = secondary, style = Stroke(width = 3.5f))
                 }
             }

@@ -117,6 +117,7 @@ fun MultiplayerScreen(
     onJoinRoomCode: (String) -> Unit,
     onToggleReady: (Boolean) -> Unit,
     onChangeRoomArena: (ArenaTheme) -> Unit,
+    onChangeRoomEndless: (Boolean) -> Unit = {},
     onStartMatch: () -> Unit,
     onLeaveRoom: () -> Unit,
     onBack: () -> Unit,
@@ -297,6 +298,7 @@ fun MultiplayerScreen(
                         roomPlayers = roomPlayers,
                         onToggleReady = onToggleReady,
                         onChangeRoomArena = onChangeRoomArena,
+                        onChangeRoomEndless = onChangeRoomEndless,
                         onStartMatch = onStartMatch,
                         onLeaveRoom = onLeaveRoom,
                         onStatusMessage = onStatusMessage,
@@ -1144,6 +1146,7 @@ private fun OnlineRoomLobbyContent(
     roomPlayers: List<RoomPlayer>,
     onToggleReady: (Boolean) -> Unit,
     onChangeRoomArena: (ArenaTheme) -> Unit,
+    onChangeRoomEndless: (Boolean) -> Unit = {},
     onStartMatch: () -> Unit,
     onLeaveRoom: () -> Unit,
     onStatusMessage: (String) -> Unit = {},
@@ -1245,6 +1248,40 @@ private fun OnlineRoomLobbyContent(
                                         Text(arena.displayName, style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
+                            }
+                        }
+                    }
+                    if (activeRoom.mode == "private_room") {
+                        val isEndless = activeRoom.matchDurationSec <= 0L
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isEndless) "Endless Mode • No Time Limit" else "Standard Mode • 3:00 Timer",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isEndless) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (isEndless) "AI snakes & Boss active • Score coin drops" else "Classic Battle Royale timer",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isHost) {
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = isEndless,
+                                    onCheckedChange = onChangeRoomEndless,
+                                    modifier = Modifier.testTag("mp_private_endless_switch"),
+                                )
                             }
                         }
                     }

@@ -290,7 +290,8 @@ class ArenaGLRenderer(
             val targetAngle = camTargetOut[4]
 
             val aspectFactor = if (viewportAspect < 1f) (1f / viewportAspect).coerceIn(1f, 1.28f) else 1f
-            val curTimeSec = simulation.timeSec
+            // Wrap modulo 1 hour so shader sin/cos waves stay crisp during 2+ hour Endless sessions
+            val curTimeSec = simulation.timeSec % 3600f
 
             if (simulation.isShowcaseMode) {
                 val orbitAng = curTimeSec * 0.14f
@@ -766,70 +767,93 @@ class ArenaGLRenderer(
 
     private fun drawFoods(timeSec: Float) {
         for (food in simulation.foods) {
-            if (!isVisible(food.x, food.z, 2f)) continue
-            val scaleFactor = if (food.eatenBySnakeId >= 0) (1f - food.eatProgress).coerceAtLeast(0.1f) else 1f
-            val r = food.type.radius * scaleFactor
+            if (!isVisible(food.x, food.z, 2.2f)) continue
+            val r = food.type.radius
             val bob = sin(timeSec * 3.2f + food.bobPhase) * 0.14f
-            val y = r + 0.25f + bob
-            val spinDeg = (timeSec * 90f + food.bobPhase * 57f) % 360f
+            val y = r + 0.28f + bob
+            val spinDeg = (timeSec * 92f + food.bobPhase * 57f) % 360f
             val col1 = food.customRgb ?: food.type.primaryRgb
             val col2 = food.type.secondaryRgb
 
             when (food.type) {
                 FoodType.APPLE -> {
-                    drawMeshPart(sphereMesh, food.x, y, food.z, rotYDeg = spinDeg, sx = r, sy = r * 0.92f, sz = r,
-                        primary = col1, secondary = col1, belly = col1, metallic = 0.35f, emissive = 0.12f)
-                    drawMeshPart(cylinderMesh, food.x, y + r * 0.95f, food.z, sx = r * 0.14f, sy = r * 0.45f, sz = r * 0.14f,
-                        primary = STEM_BROWN, secondary = col2, belly = col2, metallic = 0.1f, emissive = 0f)
-                    drawMeshPart(sphereMesh, food.x + r * 0.24f, y + r * 0.95f, food.z, sx = r * 0.26f, sy = r * 0.10f, sz = r * 0.15f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.1f, emissive = 0.08f)
+                    drawMeshPart(sphereMesh, food.x, y, food.z, rotYDeg = spinDeg, sx = r * 1.04f, sy = r * 0.94f, sz = r * 1.04f,
+                        primary = col1, secondary = col1, belly = col1, metallic = 0.42f, emissive = 0.16f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.94f, food.z, sx = r * 0.13f, sy = r * 0.46f, sz = r * 0.13f,
+                        primary = STEM_BROWN, secondary = col2, belly = col2, metallic = 0.12f, emissive = 0.02f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.26f, y + r * 0.94f, food.z, rotYDeg = 22f,
+                        sx = r * 0.30f, sy = r * 0.10f, sz = r * 0.16f,
+                        primary = col2, secondary = col2, belly = col2, metallic = 0.18f, emissive = 0.12f)
+                    drawMeshPart(sphereMesh, food.x - r * 0.18f, y + r * 0.88f, food.z + r * 0.12f, rotYDeg = -34f,
+                        sx = r * 0.20f, sy = r * 0.08f, sz = r * 0.12f,
+                        primary = col2, secondary = col2, belly = col2, metallic = 0.16f, emissive = 0.10f)
                 }
                 FoodType.BANANA -> {
-                    drawMeshPart(bananaMesh, food.x, y + 0.05f, food.z, rotYDeg = spinDeg, sx = r * 1.15f, sy = r * 1.15f, sz = r * 1.15f,
-                        primary = col1, secondary = col2, belly = col1, metallic = 0.22f, emissive = 0.12f)
+                    drawMeshPart(bananaMesh, food.x, y + 0.06f, food.z, rotYDeg = spinDeg, sx = r * 1.22f, sy = r * 1.22f, sz = r * 1.22f,
+                        primary = col1, secondary = col2, belly = col1, metallic = 0.30f, emissive = 0.18f)
+                    drawMeshPart(torusMesh, food.x, 0.06f, food.z, sx = r * 0.95f, sy = 0.06f, sz = r * 0.95f,
+                        primary = col1, secondary = col2, belly = col1, metallic = 0.25f, emissive = 0.24f)
                 }
                 FoodType.STRAWBERRY -> {
-                    drawMeshPart(coneMesh, food.x, y, food.z, rotYDeg = spinDeg, rotXDeg = 180f, sx = r * 0.85f, sy = r * 1.35f, sz = r * 0.85f,
-                        primary = col1, secondary = col1, belly = col1, metallic = 0.25f, emissive = 0.14f)
-                    drawMeshPart(sphereMesh, food.x, y + r * 0.65f, food.z, sx = r * 0.45f, sy = r * 0.15f, sz = r * 0.45f,
+                    drawMeshPart(coneMesh, food.x, y, food.z, rotYDeg = spinDeg, rotXDeg = 180f, sx = r * 0.90f, sy = r * 1.38f, sz = r * 0.90f,
+                        primary = col1, secondary = col1, belly = col1, metallic = 0.32f, emissive = 0.18f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.64f, food.z, sx = r * 0.56f, sy = r * 0.16f, sz = r * 0.56f,
+                        primary = col2, secondary = col2, belly = col2, metallic = 0.16f, emissive = 0.14f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.86f, food.z, sx = r * 0.11f, sy = r * 0.28f, sz = r * 0.11f,
                         primary = col2, secondary = col2, belly = col2, metallic = 0.1f, emissive = 0.08f)
                 }
                 FoodType.ORANGE -> {
-                    drawMeshPart(sphereMesh, food.x, y, food.z, rotYDeg = spinDeg, sx = r, sy = r * 0.96f, sz = r,
-                        primary = col1, secondary = col1, belly = col1, metallic = 0.2f, emissive = 0.12f)
-                    drawMeshPart(sphereMesh, food.x + r * 0.18f, y + r * 0.92f, food.z, sx = r * 0.22f, sy = r * 0.10f, sz = r * 0.14f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.1f, emissive = 0.06f)
+                    drawMeshPart(sphereMesh, food.x, y, food.z, rotYDeg = spinDeg, sx = r * 1.04f, sy = r * 0.98f, sz = r * 1.04f,
+                        primary = col1, secondary = col1, belly = col1, metallic = 0.28f, emissive = 0.18f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.20f, y + r * 0.94f, food.z, rotYDeg = 20f,
+                        sx = r * 0.26f, sy = r * 0.11f, sz = r * 0.16f,
+                        primary = col2, secondary = col2, belly = col2, metallic = 0.14f, emissive = 0.10f)
                 }
                 FoodType.GRAPES -> {
                     for (idx in 0..2) {
                         drawMeshPart(
                             sphereMesh,
                             food.x + GRAPE_OFFSETS[idx] * r,
-                            y + (if (idx == 2) 0.25f else -0.05f) * r,
-                            food.z + (idx - 1) * 0.2f * r,
-                            sx = r * 0.56f, sy = r * 0.56f, sz = r * 0.56f,
-                            primary = col1, secondary = col1, belly = col1, metallic = 0.35f, emissive = 0.14f,
+                            y + (if (idx == 2) 0.24f else -0.06f) * r,
+                            food.z + (idx - 1) * 0.22f * r,
+                            sx = r * 0.58f, sy = r * 0.58f, sz = r * 0.58f,
+                            primary = col1, secondary = col1, belly = col1, metallic = 0.44f, emissive = 0.18f,
                         )
                     }
-                    drawMeshPart(cylinderMesh, food.x, y + r * 0.72f, food.z, sx = r * 0.12f, sy = r * 0.35f, sz = r * 0.12f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.1f, emissive = 0.06f)
+                    drawMeshPart(sphereMesh, food.x, y + 0.34f * r, food.z - 0.18f * r,
+                        sx = r * 0.50f, sy = r * 0.50f, sz = r * 0.50f,
+                        primary = col1, secondary = col2, belly = col1, metallic = 0.46f, emissive = 0.22f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.78f, food.z, sx = r * 0.12f, sy = r * 0.38f, sz = r * 0.12f,
+                        primary = col2, secondary = col2, belly = col2, metallic = 0.14f, emissive = 0.08f)
                 }
                 FoodType.GOLDEN_FRUIT -> {
-                    drawMeshPart(sphereMesh, food.x, y + 0.15f, food.z, rotYDeg = spinDeg, sx = r * 1.05f, sy = r * 1.05f, sz = r * 1.05f,
-                        primary = col1, secondary = col2, belly = col1, metallic = 0.96f, emissive = 0.45f)
-                    drawMeshPart(torusMesh, food.x, y + 0.15f, food.z, rotYDeg = spinDeg * 1.4f, rotXDeg = 55f,
-                        sx = r * 1.35f, sy = r * 1.35f, sz = r * 1.35f,
-                        primary = col2, secondary = col1, belly = col2, metallic = 0.9f, emissive = 0.65f)
+                    val pulse = 1f + 0.10f * sin(timeSec * 5f + food.bobPhase)
+                    drawMeshPart(torusMesh, food.x, 0.07f, food.z, sx = r * 1.48f * pulse, sy = 0.08f, sz = r * 1.48f * pulse,
+                        primary = col2, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.90f, emissive = 0.72f)
+                    drawMeshPart(sphereMesh, food.x, y + 0.18f, food.z, rotYDeg = spinDeg, sx = r * 1.08f, sy = r * 1.08f, sz = r * 1.08f,
+                        primary = col1, secondary = col2, belly = col1, metallic = 0.96f, emissive = 0.52f)
+                    drawMeshPart(torusMesh, food.x, y + 0.18f, food.z, rotYDeg = spinDeg * 1.5f, rotXDeg = 55f,
+                        sx = r * 1.42f, sy = r * 1.42f, sz = r * 1.42f,
+                        primary = col2, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.94f, emissive = 0.78f)
                 }
                 FoodType.GOLD_COIN -> {
-                    drawMeshPart(cylinderMesh, food.x, y + 0.12f, food.z, rotYDeg = spinDeg * 1.5f, rotXDeg = 90f,
-                        sx = r * 1.05f, sy = r * 0.30f, sz = r * 1.05f,
-                        primary = col1, secondary = col2, belly = col1, metallic = 0.96f, emissive = 0.38f)
+                    val pulse = 1f + 0.12f * sin(timeSec * 6f + food.bobPhase)
+                    drawMeshPart(torusMesh, food.x, 0.06f, food.z, sx = r * 1.32f * pulse, sy = 0.07f, sz = r * 1.32f * pulse,
+                        primary = col1, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.85f, emissive = 0.65f)
+                    drawMeshPart(cylinderMesh, food.x, y + 0.16f, food.z, rotYDeg = spinDeg * 1.65f, rotXDeg = 90f,
+                        sx = r * 1.12f, sy = r * 0.28f, sz = r * 1.12f,
+                        primary = col1, secondary = col2, belly = col1, metallic = 0.98f, emissive = 0.48f)
+                    drawMeshPart(torusMesh, food.x, y + 0.16f, food.z, rotYDeg = spinDeg * 1.65f, rotXDeg = 90f,
+                        sx = r * 1.10f, sy = r * 0.20f, sz = r * 1.10f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = col1, belly = col2, metallic = 0.98f, emissive = 0.58f)
                 }
                 FoodType.ENERGY_ORB, FoodType.SNAKE_DROP -> {
-                    val pulse = 1f + 0.12f * sin(timeSec * 6f + food.bobPhase)
+                    val pulse = 1f + 0.14f * sin(timeSec * 6f + food.bobPhase)
                     drawMeshPart(sphereMesh, food.x, y, food.z, sx = r * pulse, sy = r * pulse, sz = r * pulse,
-                        primary = col1, secondary = col2, belly = col1, metallic = 0.45f, emissive = 0.78f)
+                        primary = col1, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.55f, emissive = 0.86f)
+                    drawMeshPart(torusMesh, food.x, y, food.z, rotYDeg = spinDeg * 1.2f, rotXDeg = 35f,
+                        sx = r * 1.26f * pulse, sy = 0.12f, sz = r * 1.26f * pulse,
+                        primary = col2, secondary = col1, belly = EYE_CATCHLIGHT_RGB, metallic = 0.55f, emissive = 0.72f)
                 }
             }
         }

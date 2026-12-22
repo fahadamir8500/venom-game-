@@ -350,7 +350,11 @@ class GameViewModel(
                     "finished" -> {
                         onlineCountdownJob?.cancel()
                         onlineCountdownJob = null
-                        if (_currentScreen.value == AppScreen.PLAYING && _selectedMode.value != GameMode.BLUETOOTH_MULTIPLAYER && !simulation.matchEnded) {
+                        if (_currentScreen.value == AppScreen.PLAYING &&
+                            _selectedMode.value != GameMode.BLUETOOTH_MULTIPLAYER &&
+                            !simulation.matchEnded &&
+                            !simulation.isEndlessActive
+                        ) {
                             simulation.forceFinishMultiplayer(room.winnerUid, room.winnerName)
                         }
                     }
@@ -419,7 +423,8 @@ class GameViewModel(
                     "finished" -> {
                         if (_currentScreen.value == AppScreen.PLAYING &&
                             _selectedMode.value == GameMode.BLUETOOTH_MULTIPLAYER &&
-                            !simulation.matchEnded
+                            !simulation.matchEnded &&
+                            !simulation.isEndlessActive
                         ) {
                             simulation.forceFinishMultiplayer(bt.winnerUid, bt.winnerName)
                         }
@@ -608,6 +613,7 @@ class GameViewModel(
             remotePlayers = roomPlayersState.value,
             matchSeed = room.roomCode.hashCode().toLong(),
             privateEndlessMode = mode == GameMode.PRIVATE_ROOM && room.matchDurationSec <= 0L,
+            onlineEndlessMode = mode == GameMode.MULTIPLAYER_BATTLE && room.matchDurationSec <= 0L,
         )
         _hudSnapshot.value = simulation.buildHudSnapshot()
         renderer.requestCameraSnap()
@@ -706,45 +712,81 @@ class GameViewModel(
                         angle = initialSnap.playerAngle.toDouble(),
                     )
                 }
-                while (isActive && !simulation.matchEnded && _hudSnapshot.value.playerAlive && !simulation.isSpectating) {
+                var sentDeathState = false
+                while (isActive && !simulation.matchEnded) {
                     val snap = _hudSnapshot.value
-                    val baseTrail = (profileState.value as? UiState.Success)?.data?.equippedTrail ?: "standard_spark"
-                    withTimeoutOrNull(1400L) {
-                        onlineMultiplayerRepo?.updateLivePlayerState(
-                            roomCode = onlineRoomCode,
-                            posX = snap.playerPosX.toDouble(),
-                            posZ = snap.playerPosZ.toDouble(),
-                            angle = snap.playerAngle.toDouble(),
-                            length = snap.length,
-                            score = snap.score,
-                            kills = snap.kills,
-                            alive = snap.playerAlive,
-                            boosting = snap.isBoosting,
-                            trailId = baseTrail,
-                            activeSkill = snap.activeSkillId,
-                            pickupClaim = snap.lastPickupClaimToken,
-                        )
+                    val aliveNow = snap.playerAlive && !simulation.isSpectating
+                    if (aliveNow) {
+                        sentDeathState = false
+                        val baseTrail = (profileState.value as? UiState.Success)?.data?.equippedTrail ?: "standard_spark"
+                        runCatching {
+                            withTimeoutOrNull(1400L) {
+                                onlineMultiplayerRepo?.updateLivePlayerState(
+                                    roomCode = onlineRoomCode,
+                                    posX = snap.playerPosX.toDouble(),
+                                    posZ = snap.playerPosZ.toDouble(),
+                                    angle = snap.playerAngle.toDouble(),
+                                    length = snap.length,
+                                    score = snap.score,
+                                    kills = snap.kills,
+                                    alive = true,
+                                    boosting = snap.isBoosting,
+                                    trailId = baseTrail,
+                                    activeSkill = snap.activeSkillId,
+                                    pickupClaim = snap.lastPickupClaimToken,
+                                )
+                            }
+                        }
+                        delay(85L)
+                    } else {
+                        if (!sentDeathState) {
+                            sentDeathState = true
+                            val baseTrail = (profileState.value as? UiState.Success)?.data?.equippedTrail ?: "standard_spark"
+                            runCatching {
+                                withTimeoutOrNull(1400L) {
+                                    onlineMultiplayerRepo?.updateLivePlayerState(
+                                        roomCode = onlineRoomCode,
+                                        posX = snap.playerPosX.toDouble(),
+                                        posZ = snap.playerPosZ.toDouble(),
+                                        angle = snap.playerAngle.toDouble(),
+                                        length = snap.length,
+                                        score = snap.score,
+                                        kills = snap.kills,
+                                        alive = false,
+                                        boosting = false,
+                                        trailId = baseTrail,
+                                        activeSkill = "",
+                                        pickupClaim = snap.lastPickupClaimToken,
+                                    )
+                                }
+                            }
+                        }
+                        if (!simulation.isEndlessActive) break
+                        delay(250L)
                     }
-                    delay(85L)
                 }
-                // Send final elimination snapshot once so peers immediately see death
-                val finalSnap = simulation.buildHudSnapshot()
-                val baseTrail = (profileState.value as? UiState.Success)?.data?.equippedTrail ?: "standard_spark"
-                withTimeoutOrNull(1400L) {
-                    onlineMultiplayerRepo?.updateLivePlayerState(
-                        roomCode = onlineRoomCode,
-                        posX = finalSnap.playerPosX.toDouble(),
-                        posZ = finalSnap.playerPosZ.toDouble(),
-                        angle = finalSnap.playerAngle.toDouble(),
-                        length = finalSnap.length,
-                        score = finalSnap.score,
-                        kills = finalSnap.kills,
-                        alive = finalSnap.playerAlive,
-                        boosting = false,
-                        trailId = baseTrail,
-                        activeSkill = "",
-                        pickupClaim = finalSnap.lastPickupClaimToken,
-                    )
+                // Send final elimination snapshot once if not already sent
+                if (!sentDeathState) {
+                    val finalSnap = simulation.buildHudSnapshot()
+                    val baseTrail = (profileState.value as? UiState.Success)?.data?.equippedTrail ?: "standard_spark"
+                    runCatching {
+                        withTimeoutOrNull(1400L) {
+                            onlineMultiplayerRepo?.updateLivePlayerState(
+                                roomCode = onlineRoomCode,
+                                posX = finalSnap.playerPosX.toDouble(),
+                                posZ = finalSnap.playerPosZ.toDouble(),
+                                angle = finalSnap.playerAngle.toDouble(),
+                                length = finalSnap.length,
+                                score = finalSnap.score,
+                                kills = finalSnap.kills,
+                                alive = finalSnap.playerAlive,
+                                boosting = false,
+                                trailId = baseTrail,
+                                activeSkill = "",
+                                pickupClaim = finalSnap.lastPickupClaimToken,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -807,11 +849,11 @@ class GameViewModel(
                         )
                     }
                     bluetoothManager.drainLootDropEvents().forEach { loot ->
-                        simulation.spawnRemoteLootDrop(loot.x, loot.z, loot.coinCount)
+                        simulation.spawnRemoteLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId)
                     }
                     if (isHost) {
                         simulation.drainLootDropEvents().forEach { loot ->
-                            bluetoothManager.sendLootDrop(loot.x, loot.z, loot.coinCount)
+                            bluetoothManager.sendLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId)
                         }
                         bluetoothManager.drainGuestPickupClaims().forEach { (id, epoch) ->
                             simulation.applyHostPickupClaim(id, epoch)
@@ -869,7 +911,7 @@ class GameViewModel(
                     victory = result.victory,
                 )
             }
-            if (onlineRoomCode != null) {
+            if (onlineRoomCode != null && !simulation.isEndlessActive) {
                 val snap = _hudSnapshot.value
                 val top = snap.leaderboard.firstOrNull()
                 val room = activeRoomState.value
@@ -882,7 +924,7 @@ class GameViewModel(
                     }
                 }
             }
-            if (isBluetooth && btLobbyState.value.isHost && btLobbyState.value.status == "playing") {
+            if (isBluetooth && !simulation.isEndlessActive && btLobbyState.value.isHost && btLobbyState.value.status == "playing") {
                 val snap = _hudSnapshot.value
                 val top = snap.leaderboard.firstOrNull()
                 bluetoothManager.hostFinishMatch(top?.uid, top?.name)
@@ -970,22 +1012,38 @@ class GameViewModel(
     }
 
     fun respawnInBluetoothMatch() {
-        if (_selectedMode.value != GameMode.BLUETOOTH_MULTIPLAYER || simulation.matchEnded) return
+        val allowed = _selectedMode.value == GameMode.BLUETOOTH_MULTIPLAYER ||
+            (_selectedMode.value.isMultiplayer && simulation.isEndlessActive)
+        if (!allowed || simulation.matchEnded) return
         val spawn = simulation.respawnLocalPlayerPreservingProgress() ?: return
         val player = simulation.snakes.firstOrNull { it.isPlayer } ?: return
         soundEngine.playMatchStart()
         renderer.requestCameraSnap()
         _hudSnapshot.value = simulation.buildHudSnapshot()
-        bluetoothManager.sendPlayerRespawn(
-            uid = player.uid,
-            x = spawn.first,
-            z = spawn.second,
-            angle = spawn.third,
-            score = player.score,
-            length = player.displayLength,
-            kills = player.kills,
-            mass = player.mass,
-        )
+        if (_selectedMode.value == GameMode.BLUETOOTH_MULTIPLAYER) {
+            bluetoothManager.sendPlayerRespawn(
+                uid = player.uid,
+                x = spawn.first,
+                z = spawn.second,
+                angle = spawn.third,
+                score = player.score,
+                length = player.displayLength,
+                kills = player.kills,
+                mass = player.mass,
+            )
+        } else {
+            val code = _activeRoomCode.value ?: return
+            viewModelScope.launch {
+                withTimeoutOrNull(1400L) {
+                    onlineMultiplayerRepo?.resetPlayerForMatchStart(
+                        roomCode = code,
+                        posX = spawn.first.toDouble(),
+                        posZ = spawn.second.toDouble(),
+                        angle = spawn.third.toDouble(),
+                    )
+                }
+            }
+        }
     }
 
     fun activateSkill(skill: SkillType) {

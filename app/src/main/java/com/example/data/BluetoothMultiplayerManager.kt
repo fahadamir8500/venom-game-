@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
@@ -67,6 +68,7 @@ data class BtLootDropEvent(
     val x: Float,
     val z: Float,
     val coinCount: Int,
+    val eventId: Long = 0L,
 )
 
 data class BluetoothLobbyState(
@@ -132,7 +134,7 @@ interface BluetoothController {
         mass: Float,
     )
     fun drainRespawnEvents(): List<BtRespawnEvent>
-    fun sendLootDrop(x: Float, z: Float, coinCount: Int) {}
+    fun sendLootDrop(x: Float, z: Float, coinCount: Int, eventId: Long = 0L) {}
     fun drainLootDropEvents(): List<BtLootDropEvent> = emptyList()
     fun hostFinishMatch(winnerUid: String?, winnerName: String?)
     fun resetToWaitingIfHost()
@@ -183,15 +185,20 @@ class BluetoothMultiplayerManager(
         val writer: BufferedWriter,
         @Volatile var uid: String? = null,
     ) {
-        val controlQueue: Channel<String> = Channel(Channel.UNLIMITED)
+        // Bounded control channel prevents unbounded memory growth over multi-hour Endless sessions
+        val controlQueue: Channel<String> = Channel(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val latestStates: ConcurrentHashMap<String, String> = ConcurrentHashMap()
         val wakeSignal: Channel<Unit> = Channel(Channel.CONFLATED)
         var writerJob: Job? = null
+        var heartbeatJob: Job? = null
     }
 
     private val hostPeers = ConcurrentHashMap<String, PeerConnection>()
     private var clientPeer: PeerConnection? = null
     private val playerMap = ConcurrentHashMap<String, RoomPlayer>()
+    private val lastRemoteSeq = ConcurrentHashMap<String, Long>()
+    @Volatile private var localStateSeq = 0L
+    @Volatile private var userRequestedLeave = false
     private val guestClaimLock = Any()
     private val guestClaimQueue = ArrayDeque<Pair<Int, Int>>()
     private val respawnLock = Any()
@@ -407,61 +414,88 @@ class BluetoothMultiplayerManager(
         leaveSession()
         stopDiscovery()
 
+        userRequestedLeave = false
         localUid = "bt_guest_${(System.currentTimeMillis() % 100000L)}_${(10..99).random()}"
         localProfileSnapshot = profile
         _isConnecting.value = true
 
         connectJob = scope.launch {
-            try {
-                val device = bt.getRemoteDevice(address)
-                val socket = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
-                socket.connect()
-                val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
-                val peer = PeerConnection(key = address, socket = socket, writer = writer)
-                clientPeer = peer
-                startPeerWriter(peer)
+            var isRejoin = false
+            var attempt = 0
+            val maxRetries = 3
+            while (!userRequestedLeave && attempt <= maxRetries) {
+                try {
+                    val device = bt.getRemoteDevice(address)
+                    val socket = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
+                    socket.connect()
+                    val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
+                    val peer = PeerConnection(key = address, socket = socket, writer = writer)
+                    clientPeer = peer
+                    startPeerWriter(peer)
+                    startPeerHeartbeat(peer)
 
-                val devLabel = try {
-                    device.name?.takeIf { it.isNotBlank() } ?: "Host Arena"
-                } catch (_: SecurityException) {
-                    "Host Arena"
-                }
+                    val devLabel = try {
+                        device.name?.takeIf { it.isNotBlank() } ?: "Host Arena"
+                    } catch (_: SecurityException) {
+                        "Host Arena"
+                    }
 
-                playerMap.clear()
-                val localPlayer = createRoomPlayer(uid = localUid, profile = profile, spawnIndex = 1, ready = true)
-                playerMap[localUid] = localPlayer
+                    if (!isRejoin) {
+                        playerMap.clear()
+                        val localPlayer = createRoomPlayer(uid = localUid, profile = profile, spawnIndex = 1, ready = true)
+                        playerMap[localUid] = localPlayer
+                        _lobbyState.value = BluetoothLobbyState(
+                            active = true,
+                            isHost = false,
+                            hostId = "",
+                            roomLabel = devLabel,
+                            arenaId = ArenaTheme.CLASSIC_DARK.id,
+                            fillWithBots = true,
+                            status = "waiting",
+                            players = listOf(localPlayer),
+                        )
+                    }
+                    _isConnecting.value = false
+                    attempt = 0
 
-                _lobbyState.value = BluetoothLobbyState(
-                    active = true,
-                    isHost = false,
-                    hostId = "",
-                    roomLabel = devLabel,
-                    arenaId = ArenaTheme.CLASSIC_DARK.id,
-                    fillWithBots = true,
-                    status = "waiting",
-                    players = listOf(localPlayer),
-                )
-                _isConnecting.value = false
+                    val cmd = if (isRejoin) "REJOIN" else "HELLO"
+                    enqueueControl(
+                        peer,
+                        "$cmd|${clean(localUid)}|${clean(profile.displayName)}|${clean(profile.equippedSkin)}|${clean(profile.equippedEye)}|${clean(profile.equippedAccessory)}|${clean(profile.equippedTrail)}|${clean(profile.equippedAvatar)}"
+                    )
 
-                enqueueControl(
-                    peer,
-                    "HELLO|${clean(localUid)}|${clean(profile.displayName)}|${clean(profile.equippedSkin)}|${clean(profile.equippedEye)}|${clean(profile.equippedAccessory)}|${clean(profile.equippedTrail)}|${clean(profile.equippedAvatar)}"
-                )
+                    readLoop(socket) { line ->
+                        handleClientMessage(peer, line)
+                    }
 
-                readLoop(socket) { line ->
-                    handleClientMessage(line)
-                }
-
-                // If socket closed unexpectedly while this client session was still active, notify UI
-                if (clientPeer === peer && _lobbyState.value.active) {
-                    _errorEvents.value = "Lost connection to Bluetooth host"
+                    closePeerSync(peer)
+                    if (userRequestedLeave || !_lobbyState.value.active) {
+                        break
+                    }
+                    // Attempt silent reconnect if dropped unexpectedly mid-match
+                    val canReconnect = _lobbyState.value.status == "playing" && attempt < maxRetries
+                    if (canReconnect) {
+                        isRejoin = true
+                        attempt++
+                        delay(1200L * attempt)
+                        continue
+                    } else {
+                        _errorEvents.value = "Lost connection to Bluetooth host"
+                        leaveSession()
+                        break
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Bluetooth connect attempt $attempt failed", e)
+                    if (isRejoin && !userRequestedLeave && attempt < maxRetries) {
+                        attempt++
+                        delay(1200L * attempt)
+                        continue
+                    }
+                    _isConnecting.value = false
+                    _errorEvents.value = "Could not connect to host. Ensure the host opened Bluetooth Arena."
                     leaveSession()
+                    break
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Bluetooth connect failed", e)
-                _isConnecting.value = false
-                _errorEvents.value = "Could not connect to host. Ensure the host opened Bluetooth Arena."
-                leaveSession()
             }
         }
     }
@@ -478,6 +512,7 @@ class BluetoothMultiplayerManager(
             val peer = PeerConnection(key = key, socket = socket, writer = writer)
             hostPeers[key] = peer
             startPeerWriter(peer)
+            startPeerHeartbeat(peer)
             try {
                 readLoop(socket) { line ->
                     handleHostMessage(peer, line)
@@ -525,6 +560,22 @@ class BluetoothMultiplayerManager(
         val parts = line.split('|')
         val type = parts.firstOrNull() ?: return
         when (type) {
+            "PING" -> {
+                enqueueControl(peer, "PONG")
+            }
+            "PONG" -> Unit
+            "REJOIN" -> {
+                if (parts.size < 7) return
+                val uid = parts[1]
+                peer.uid = uid
+                val existing = playerMap[uid]
+                if (existing != null) {
+                    refreshLobbyPlayersSnapshot()
+                    enqueueControl(peer, "PONG")
+                } else {
+                    enqueueControl(peer, "LEAVE|busy")
+                }
+            }
             "HELLO" -> {
                 if (parts.size < 7) return
                 val curStatus = _lobbyState.value.status
@@ -565,6 +616,10 @@ class BluetoothMultiplayerManager(
             }
             "STATE" -> {
                 val updated = parseStatePacket(parts) ?: return
+                val incomingSeq = parts.getOrNull(16)?.toLongOrNull() ?: 0L
+                val prevSeq = lastRemoteSeq[updated.userId] ?: -1L
+                if (incomingSeq > 0L && incomingSeq < prevSeq) return
+                if (incomingSeq > 0L) lastRemoteSeq[updated.userId] = incomingSeq
                 playerMap[updated.userId] = updated
                 refreshLobbyPlayersSnapshot()
                 // Coalesced non-blocking relay to all other clients
@@ -621,10 +676,14 @@ class BluetoothMultiplayerManager(
         }
     }
 
-    private fun handleClientMessage(line: String) {
+    private fun handleClientMessage(peer: PeerConnection, line: String) {
         val parts = line.split('|')
         val type = parts.firstOrNull() ?: return
         when (type) {
+            "PING" -> {
+                enqueueControl(peer, "PONG")
+            }
+            "PONG" -> Unit
             "PLAYERS" -> {
                 // PLAYERS|hostId|arenaId|fillBots|p1;p2;...|endlessMode(optional)
                 if (parts.size < 5) return
@@ -685,6 +744,9 @@ class BluetoothMultiplayerManager(
                 val fillBots = parts.getOrNull(2)?.toBooleanStrictOrNull() ?: _lobbyState.value.fillWithBots
                 val endless = parts.getOrNull(3)?.toBooleanStrictOrNull() ?: _lobbyState.value.endlessMode
                 synchronized(respawnLock) { respawnQueue.clear() }
+                synchronized(lootLock) { lootQueue.clear() }
+                lastRemoteSeq.clear()
+                localStateSeq = 0L
                 for ((uid, p) in playerMap) {
                     playerMap[uid] = p.copy(alive = true, score = 0L, kills = 0L, length = 12L, boosting = false)
                 }
@@ -723,6 +785,10 @@ class BluetoothMultiplayerManager(
             "STATE" -> {
                 val updated = parseStatePacket(parts) ?: return
                 if (updated.userId != localUid) {
+                    val incomingSeq = parts.getOrNull(16)?.toLongOrNull() ?: 0L
+                    val prevSeq = lastRemoteSeq[updated.userId] ?: -1L
+                    if (incomingSeq > 0L && incomingSeq < prevSeq) return
+                    if (incomingSeq > 0L) lastRemoteSeq[updated.userId] = incomingSeq
                     playerMap[updated.userId] = updated
                     refreshLobbyPlayersSnapshot()
                 }
@@ -761,11 +827,15 @@ class BluetoothMultiplayerManager(
                 _lobbyState.value = _lobbyState.value.copy(syncedBots = bots)
             }
             "LOOT" -> {
-                val lx = parts.getOrNull(1)?.toFloatOrNull() ?: return
-                val lz = parts.getOrNull(2)?.toFloatOrNull() ?: return
-                val count = parts.getOrNull(3)?.toIntOrNull()?.coerceIn(1, 26) ?: return
+                // Support both LOOT|eventId|x|z|count and legacy LOOT|x|z|count
+                val hasEventId = parts.size >= 5
+                val eventId = if (hasEventId) parts.getOrNull(1)?.toLongOrNull() ?: 0L else 0L
+                val offset = if (hasEventId) 2 else 1
+                val lx = parts.getOrNull(offset)?.toFloatOrNull() ?: return
+                val lz = parts.getOrNull(offset + 1)?.toFloatOrNull() ?: return
+                val count = parts.getOrNull(offset + 2)?.toIntOrNull()?.coerceIn(1, 26) ?: return
                 synchronized(lootLock) {
-                    if (lootQueue.size < 24) lootQueue.addLast(BtLootDropEvent(lx, lz, count))
+                    if (lootQueue.size < 48) lootQueue.addLast(BtLootDropEvent(lx, lz, count, eventId))
                 }
             }
             "PKP" -> {
@@ -865,6 +935,9 @@ class BluetoothMultiplayerManager(
             if (!_lobbyState.value.active) return@launch
             synchronized(guestClaimLock) { guestClaimQueue.clear() }
             synchronized(respawnLock) { respawnQueue.clear() }
+            synchronized(lootLock) { lootQueue.clear() }
+            lastRemoteSeq.clear()
+            localStateSeq = 0L
             val cur = _lobbyState.value
             _lobbyState.value = cur.copy(
                 status = "playing",
@@ -908,7 +981,8 @@ class BluetoothMultiplayerManager(
             append(clean(p.equippedAccessory)).append('|')
             append(clean(p.equippedTrail)).append('|')
             append(clean(p.displayName)).append('|')
-            append(clean(activeSkill))
+            append(clean(activeSkill)).append('|')
+            append(++localStateSeq)
         }
         if (state.isHost) {
             hostPeers.values.forEach { peer ->
@@ -1027,11 +1101,12 @@ class BluetoothMultiplayerManager(
         drained
     }
 
-    override fun sendLootDrop(x: Float, z: Float, coinCount: Int) {
+    override fun sendLootDrop(x: Float, z: Float, coinCount: Int, eventId: Long) {
         val state = _lobbyState.value
         if (!state.active || !state.isHost || state.status != "playing" || hostPeers.isEmpty()) return
-        val pkt = buildString(40) {
+        val pkt = buildString(56) {
             append("LOOT|")
+            append(eventId).append('|')
             appendFixed1(x.toDouble()).append('|')
             appendFixed1(z.toDouble()).append('|')
             append(coinCount.coerceIn(1, 26))
@@ -1062,6 +1137,9 @@ class BluetoothMultiplayerManager(
         if (!state.active) return
         synchronized(guestClaimLock) { guestClaimQueue.clear() }
         synchronized(respawnLock) { respawnQueue.clear() }
+        synchronized(lootLock) { lootQueue.clear() }
+        lastRemoteSeq.clear()
+        localStateSeq = 0L
         for ((uid, p) in playerMap) {
             playerMap[uid] = p.copy(alive = true, score = 0L, kills = 0L, length = 12L, boosting = false)
         }
@@ -1087,6 +1165,7 @@ class BluetoothMultiplayerManager(
     }
 
     override fun leaveSession() {
+        userRequestedLeave = true
         stopDiscovery()
         countdownJob?.cancel()
         countdownJob = null
@@ -1117,8 +1196,10 @@ class BluetoothMultiplayerManager(
         }
 
         playerMap.clear()
+        lastRemoteSeq.clear()
         synchronized(guestClaimLock) { guestClaimQueue.clear() }
         synchronized(respawnLock) { respawnQueue.clear() }
+        synchronized(lootLock) { lootQueue.clear() }
         _isConnecting.value = false
         _lobbyState.value = BluetoothLobbyState()
     }
@@ -1250,7 +1331,19 @@ class BluetoothMultiplayerManager(
         }
     }
 
+    private fun startPeerHeartbeat(peer: PeerConnection) {
+        peer.heartbeatJob?.cancel()
+        peer.heartbeatJob = scope.launch {
+            while (isActive && peer.socket.isConnected) {
+                delay(4000L)
+                if (!peer.socket.isConnected) break
+                enqueueControl(peer, "PING")
+            }
+        }
+    }
+
     private fun closePeerSync(peer: PeerConnection) {
+        peer.heartbeatJob?.cancel()
         peer.writerJob?.cancel()
         peer.controlQueue.close()
         peer.wakeSignal.close()

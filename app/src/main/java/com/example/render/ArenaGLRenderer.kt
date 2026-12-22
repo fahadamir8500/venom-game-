@@ -112,6 +112,8 @@ class ArenaGLRenderer(
     private val particleRgb = FloatArray(3)
     private val bossWorldPos = FloatArray(4)
     private val bossClipPos = FloatArray(4)
+    private val previewPtsX = FloatArray(20)
+    private val previewPtsZ = FloatArray(20)
     private var cullCenterX = 0f
     private var cullCenterZ = 0f
     private var cullRadiusSq = 3600f
@@ -231,9 +233,9 @@ class ArenaGLRenderer(
             }
 
             val now = System.nanoTime()
-            val rawDt = ((now - lastFrameNs) / 1_000_000_000.0f).coerceIn(0.001f, 0.045f)
+            val rawDt = ((now - lastFrameNs) / 1_000_000_000.0f).coerceIn(0.001f, 0.10f)
             lastFrameNs = now
-            smoothedDt = Math3D.lerp(smoothedDt, rawDt, 0.40f)
+            smoothedDt = Math3D.lerp(smoothedDt, rawDt.coerceAtMost(0.045f), 0.40f)
             val dt = smoothedDt
             previewTime += dt
 
@@ -242,7 +244,8 @@ class ArenaGLRenderer(
             if (activeMode == RenderSceneMode.SHOP_PREVIEW || activeMode == RenderSceneMode.SKILL_PREVIEW) {
                 renderShopPreview(cfg = cfg, showSkillShowcase = activeMode == RenderSceneMode.SKILL_PREVIEW)
             } else {
-                simulation.step(dt)
+                // Fixed 60 Hz physics accumulator ensures identical game speed across low/mid/high-end devices
+                simulation.stepAccumulated(rawDt)
                 renderArena(dt, activeQ)
             }
             if (boundMesh != null) {
@@ -544,8 +547,8 @@ class ArenaGLRenderer(
         var prevZ = 0f
 
         val animRate = if (showcaseSkill == "speed") 4.2f else 2.3f
-        val ptsX = FloatArray(count)
-        val ptsZ = FloatArray(count)
+        val ptsX = previewPtsX
+        val ptsZ = previewPtsZ
         for (i in 0 until count) {
             val t = i.toFloat() / count
             val phase = previewTime * animRate - i * 0.32f

@@ -159,15 +159,24 @@ fun GameplayScreen(
         }
     }
 
-    // Subtle tactile haptics on coin pickups & eliminations
+    // Subtle tactile haptics on coin pickups & eliminations (throttled to avoid binder-IPC stutter on big loot bursts)
+    val lastHapticMs = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     LaunchedEffect(hud.coinsCollected) {
         if (hapticsEnabled && hud.coinsCollected > 0 && !isPaused && !hud.isSpectating && hud.matchResult == null) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastHapticMs.longValue >= 95L) {
+                lastHapticMs.longValue = now
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
         }
     }
     LaunchedEffect(hud.kills) {
         if (hapticsEnabled && hud.kills > 0 && !isPaused && !hud.isSpectating && hud.matchResult == null) {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastHapticMs.longValue >= 120L) {
+                lastHapticMs.longValue = now
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
         }
     }
 
@@ -330,7 +339,7 @@ fun GameplayScreen(
                 if (hud.isSpectating) {
                     SpectatorHudBar(
                         hud = hud,
-                        showRespawn = mode == GameMode.BLUETOOTH_MULTIPLAYER,
+                        showRespawn = mode == GameMode.BLUETOOTH_MULTIPLAYER || hud.isEndlessMode,
                         onRespawn = onRespawnBt,
                         onCycleSpectator = onCycleSpectator,
                         onLeaveSpectator = onLeaveSpectator,

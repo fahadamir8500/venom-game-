@@ -130,7 +130,7 @@ class MultiplayerRepository(
             val visibility = if (isPrivate) "private" else "public"
             val mode = if (isPrivate) "private_room" else "multiplayer_battle"
             val memberUids = listOf(uid)
-            val durationSec = if (isPrivate && endlessMode) 0L else 180L
+            val durationSec = if (endlessMode) 0L else 180L
             val roomPayload = mapOf(
                 "roomCode" to roomCode,
                 "hostId" to uid,

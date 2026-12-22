@@ -1251,7 +1251,7 @@ private fun OnlineRoomLobbyContent(
                             }
                         }
                     }
-                    if (activeRoom.mode == "private_room") {
+                    if (activeRoom.mode == "private_room" || activeRoom.mode == "multiplayer_battle") {
                         val isEndless = activeRoom.matchDurationSec <= 0L
                         Spacer(Modifier.height(10.dp))
                         Row(

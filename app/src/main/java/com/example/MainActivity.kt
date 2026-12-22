@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -177,6 +178,20 @@ fun SnakeArenaRoot(
     }
 
     val screen by vm.currentScreen.collectAsStateWithLifecycle()
+    val activity = context as? ComponentActivity
+    DisposableEffect(activity, screen) {
+        val window = activity?.window
+        if (screen == AppScreen.PLAYING) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (screen == AppScreen.PLAYING) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
     val shopInitialTab by vm.shopInitialTab.collectAsStateWithLifecycle()
     val selectedMode by vm.selectedMode.collectAsStateWithLifecycle()
     val selectedArena by vm.selectedArena.collectAsStateWithLifecycle()

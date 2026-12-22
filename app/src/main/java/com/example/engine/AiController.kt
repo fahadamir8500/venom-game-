@@ -161,9 +161,7 @@ object AiController {
                 val interceptX = targetPrey.headX + cos(targetPrey.angle) * 5.2f
                 val interceptZ = targetPrey.headZ + sin(targetPrey.angle) * 5.2f
                 val interceptDist = Math3D.dist(interceptX, interceptZ)
-                val hitsObstacle = obstacles.any { obs ->
-                    Math3D.dist(interceptX - obs.x, interceptZ - obs.z) < obs.radius + 2.5f
-                }
+                val hitsObstacle = hitsAnyObstacle(obstacles, interceptX, interceptZ, 2.5f)
                 if (interceptDist < arenaRadius - 5f && !hitsObstacle) {
                     val cutAngle = Math3D.directionToAngle(interceptX - bot.headX, interceptZ - bot.headZ)
                     val boostCut = bot.canBoost() && kotlin.random.Random.nextFloat() < difficulty.boostChance
@@ -209,9 +207,7 @@ object AiController {
         // Blend steering smoothly toward safe angle if food leads near boundary or pillar
         val probeX = bot.headX + cos(bestFoodAngle) * 5f
         val probeZ = bot.headZ + sin(bestFoodAngle) * 5f
-        val probeHitsObstacle = obstacles.any { obs ->
-            Math3D.dist(probeX - obs.x, probeZ - obs.z) < obs.radius + bot.bodyRadius + 1.4f
-        }
+        val probeHitsObstacle = hitsAnyObstacle(obstacles, probeX, probeZ, bot.bodyRadius + 1.4f)
         val finalAngle = if (Math3D.dist(probeX, probeZ) > arenaRadius - 3.5f || probeHitsObstacle) {
             bestClearAngle
         } else {
@@ -220,5 +216,16 @@ object AiController {
         outDecision.steerAngle = finalAngle
         outDecision.boost = chaseBoost
         return outDecision
+    }
+
+    private fun hitsAnyObstacle(obstacles: List<ArenaObstacle>, x: Float, z: Float, padding: Float): Boolean {
+        for (i in obstacles.indices) {
+            val obs = obstacles[i]
+            val r = obs.radius + padding
+            val dx = x - obs.x
+            val dz = z - obs.z
+            if (dx * dx + dz * dz < r * r) return true
+        }
+        return false
     }
 }

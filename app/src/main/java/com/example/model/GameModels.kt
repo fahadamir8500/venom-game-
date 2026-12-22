@@ -262,12 +262,12 @@ object SkillCatalog {
     fun statsFor(skill: SkillType, level: Int): SkillLevelStats {
         val lvl = level.coerceIn(1, MAX_LEVEL)
         val duration = when (skill) {
-            SkillType.MAGNET -> 4.5f + (lvl - 1) * 1.1f
-            SkillType.GHOST -> 2.8f + (lvl - 1) * 0.75f
-            SkillType.SHIELD -> 5.0f + (lvl - 1) * 1.25f
-            SkillType.FAT -> 4.2f + (lvl - 1) * 1.0f
-            SkillType.SPEED -> 3.4f + (lvl - 1) * 0.85f
-            SkillType.HEALING -> 4.0f + (lvl - 1) * 0.9f
+            SkillType.MAGNET -> 6.0f + (lvl - 1) * 1.2f
+            SkillType.GHOST -> 4.0f + (lvl - 1) * 0.85f
+            SkillType.SHIELD -> 6.5f + (lvl - 1) * 1.35f
+            SkillType.FAT -> 5.5f + (lvl - 1) * 1.1f
+            SkillType.SPEED -> 4.5f + (lvl - 1) * 1.0f
+            SkillType.HEALING -> 5.2f + (lvl - 1) * 1.0f
             SkillType.MYSTERY -> 0f
         }
         val cooldown = when (skill) {

@@ -3,14 +3,13 @@ package com.example.ui
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -67,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -229,22 +229,23 @@ fun GameplayScreen(
         // 3D Game World
         ArenaGLView(renderer = renderer, modifier = Modifier.fillMaxSize())
 
-        // Floating screen-space BOSS tag hovering over live Boss OR the player who defeated the Boss
-        if ((hud.bossAlive || hud.bossSlayerAlive) && hud.bossOnScreen && hud.matchResult == null && !isPaused) {
-            val isSlayerBadge = !hud.bossAlive && hud.bossSlayerAlive
+        // Floating screen-space BOSS tag hovering over live Boss (shows BOSS DEFEATED briefly right after title transfer)
+        if ((hud.bossAlive || (hud.bossDefeatedLabelActive && hud.bossSlayerAlive)) && hud.bossOnScreen && hud.matchResult == null && !isPaused) {
+            val isDefeatedBanner = !hud.bossAlive || (hud.bossDefeatedLabelActive && hud.bossBadgeIsSlayer)
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val px = (hud.bossScreenNormX.coerceIn(0.08f, 0.92f) * constraints.maxWidth)
                 val py = (hud.bossScreenNormY.coerceIn(0.14f, 0.86f) * constraints.maxHeight)
-                val badgeOffsetX = with(LocalDensity.current) { if (isSlayerBadge) 60.dp.toPx() else 30.dp.toPx() }
-                val badgeOffsetY = with(LocalDensity.current) { 18.dp.toPx() }
+                val density = LocalDensity.current
+                val badgeOffsetX = remember(density, isDefeatedBanner) { with(density) { if (isDefeatedBanner) 60.dp.toPx() else 30.dp.toPx() } }
+                val badgeOffsetY = remember(density) { with(density) { 18.dp.toPx() } }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isSlayerBadge) Color(0xE60B241E) else Color(0xE6280812),
-                    border = BorderStroke(1.2.dp, if (isSlayerBadge) Color(0xFF00E5A3) else Color(0xFFFF2E4C)),
+                    color = if (isDefeatedBanner) Color(0xE60B241E) else Color(0xE6280812),
+                    border = BorderStroke(1.2.dp, if (isDefeatedBanner) Color(0xFF00E5A3) else Color(0xFFFF2E4C)),
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                x = (px - badgeOffsetX).roundToInt().coerceIn(8, (constraints.maxWidth - if (isSlayerBadge) 172 else 120).coerceAtLeast(8)),
+                                x = (px - badgeOffsetX).roundToInt().coerceIn(8, (constraints.maxWidth - if (isDefeatedBanner) 172 else 120).coerceAtLeast(8)),
                                 y = (py - badgeOffsetY).roundToInt().coerceIn(8, (constraints.maxHeight - 48).coerceAtLeast(8)),
                             )
                         }
@@ -257,17 +258,17 @@ fun GameplayScreen(
                     ) {
                         BossCrownIcon(
                             tint = Color(0xFFFFD54F),
-                            jewelColor = if (isSlayerBadge) Color(0xFF00E5A3) else Color(0xFFFF3A52),
+                            jewelColor = if (isDefeatedBanner) Color(0xFF00E5A3) else Color(0xFFFF3A52),
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
-                            text = if (isSlayerBadge) "BOSS DEFEATED" else "BOSS",
+                            text = if (isDefeatedBanner) "BOSS DEFEATED" else "BOSS",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.8.sp,
                             ),
-                            color = if (isSlayerBadge) Color(0xFF6EF5C8) else Color(0xFFFFD54F),
+                            color = if (isDefeatedBanner) Color(0xFF6EF5C8) else Color(0xFFFFD54F),
                             maxLines = 1,
                         )
                     }
@@ -331,8 +332,17 @@ fun GameplayScreen(
                     RadarMinimapSurface(hud = hud, minimapSize = minimapSize)
                     PauseHudButton(onTogglePause = onTogglePause)
                 }
-                KillFeedBanner(hud.killFeedText)
+                val showStandardKillFeed = hud.killFeedText != null && hud.killFeedText != hud.bossDefeatedBannerText
+                KillFeedBanner(if (showStandardKillFeed) hud.killFeedText else null)
             }
+
+            // SIDE-SCREEN NOTIFICATION: Attractive Boss Defeat toast with exact killer name
+            BossDefeatedToast(
+                message = if (!isPaused && hud.matchResult == null) hud.bossDefeatedBannerText else null,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp),
+            )
 
             // Controls Layer (when alive & unpaused) OR Spectator Deck (when eliminated in Battle Royale)
             if (!isPaused && hud.matchResult == null) {
@@ -750,7 +760,7 @@ private fun LeaderboardHudCard(
                 )
             }
             hud.leaderboard.take(maxRows).forEachIndexed { idx, entry ->
-                val isBossEntry = entry.uid == "ai_boss"
+                val isBossEntry = entry.isBoss
                 val medalColor = when {
                     isBossEntry -> Color(0xFFFF3A52)
                     idx == 0 -> Color(0xFFFFC845)
@@ -858,6 +868,11 @@ private fun ScoreStatusHudPill(
                     )
                 }
             }
+            val gaugeColor by animateColorAsState(
+                targetValue = if (hud.isBoosting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                animationSpec = tween(durationMillis = 140),
+                label = "boost_gauge_color",
+            )
             // Slim integrated boost energy gauge bar
             Box(
                 modifier = Modifier
@@ -872,10 +887,7 @@ private fun ScoreStatusHudPill(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(hud.boostFraction.coerceIn(0f, 1f))
-                        .background(
-                            if (hud.isBoosting) MaterialTheme.colorScheme.tertiary
-                            else MaterialTheme.colorScheme.primary
-                        ),
+                        .background(gaugeColor),
                 )
             }
             Spacer(Modifier.height(3.dp))
@@ -957,31 +969,27 @@ private fun BossStatusHudPill(
     hud: ArenaHudSnapshot,
     modifier: Modifier = Modifier,
 ) {
-    val bossName = hud.bossName ?: return
-    val pulseTransition = rememberInfiniteTransition(label = "boss_hud_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.40f,
-        targetValue = 0.78f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "boss_border_alpha",
+    val bossName = hud.bossName ?: if (hud.bossDefeatedName != null) hud.bossDefeatedName else return
+    val isLive = hud.bossAlive
+    val borderColor by animateColorAsState(
+        targetValue = if (isLive) Color(0xCCFF3A52) else Color(0x882ED573),
+        animationSpec = tween(durationMillis = 220),
+        label = "boss_pill_border",
     )
-
-    val borderColor = if (hud.bossAlive) {
-        Color(0xFFFF3A52).copy(alpha = pulseAlpha)
-    } else {
-        Color(0xFF2ED573).copy(alpha = 0.45f)
+    val bgColor by animateColorAsState(
+        targetValue = if (isLive) Color(0x7A210A12) else Color(0x6E0A1D18),
+        animationSpec = tween(durationMillis = 220),
+        label = "boss_pill_bg",
+    )
+    val shortBossName = remember(bossName) {
+        bossName.removePrefix("BOSS ").trim().ifEmpty { bossName }
     }
-    val bgColor = if (hud.bossAlive) Color(0x66210A12) else Color(0x5E0A1D18)
-    val shortBossName = bossName.removePrefix("BOSS ").trim().ifEmpty { bossName }
 
     Surface(
         modifier = modifier.testTag("boss_status_pill"),
         shape = RoundedCornerShape(10.dp),
         color = bgColor,
-        border = BorderStroke(0.8.dp, borderColor),
+        border = BorderStroke(0.9.dp, borderColor),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -989,21 +997,83 @@ private fun BossStatusHudPill(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             BossCrownIcon(
-                tint = if (hud.bossAlive) Color(0xFFFFD54F) else Color(0xFF2CFFBD),
-                jewelColor = if (hud.bossAlive) Color(0xFFFF3A52) else Color(0xFF00E5A3),
+                tint = if (isLive) Color(0xFFFFD54F) else Color(0xFF2CFFBD),
+                jewelColor = if (isLive) Color(0xFFFF3A52) else Color(0xFF00E5A3),
                 modifier = Modifier.size(12.dp),
             )
             Text(
-                text = if (hud.bossAlive) {
+                text = if (isLive) {
                     "BOSS $shortBossName • #${hud.bossRank}"
                 } else {
                     "BOSS DEFEATED"
                 },
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                color = if (hud.bossAlive) Color(0xFFFFD54F) else Color(0xFF2CFFBD),
+                color = if (isLive) Color(0xFFFFD54F) else Color(0xFF2CFFBD),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun BossDefeatedToast(
+    message: String?,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = !message.isNullOrBlank(),
+        enter = slideInHorizontally(animationSpec = tween(280)) { it / 2 + 40 } + fadeIn(tween(220)),
+        exit = slideOutHorizontally(animationSpec = tween(260)) { it / 2 + 40 } + fadeOut(tween(220)),
+        modifier = modifier,
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 240.dp).testTag("boss_defeated_toast"),
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xEB1B0E14),
+            border = BorderStroke(1.5.dp, Color(0xFFFFC845)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x33FFC845)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BossCrownIcon(
+                        tint = Color(0xFFFFD54F),
+                        jewelColor = Color(0xFFFF3A52),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = "BOSS DEFEATED",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp,
+                        ),
+                        color = Color(0xFF6EF5C8),
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = message.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = Color(0xFFFFE082),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
@@ -1365,7 +1435,34 @@ private fun BoostPadButton(
     energyFraction: Float,
     onBoostHeld: (Boolean) -> Unit,
 ) {
-    val activeColor = if (isBoosting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
+    val currentOnBoostHeld by rememberUpdatedState(onBoostHeld)
+    val clampedEnergy = energyFraction.coerceIn(0f, 1f)
+    val targetAccent = if (isBoosting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
+    val ringColor by animateColorAsState(
+        targetValue = targetAccent,
+        animationSpec = tween(durationMillis = 150),
+        label = "boost_ring_color",
+    )
+    val bgInner by animateColorAsState(
+        targetValue = if (isBoosting) Color(0xFFFFD95E) else Color(0xCC13203A),
+        animationSpec = tween(durationMillis = 150),
+        label = "boost_bg_inner",
+    )
+    val bgOuter by animateColorAsState(
+        targetValue = if (isBoosting) Color(0xFFD99500) else Color(0xCC070D19),
+        animationSpec = tween(durationMillis = 150),
+        label = "boost_bg_outer",
+    )
+    val contentTint by animateColorAsState(
+        targetValue = if (isBoosting) Color(0xFF070B14) else targetAccent,
+        animationSpec = tween(durationMillis = 150),
+        label = "boost_icon_tint",
+    )
+    val labelTint by animateColorAsState(
+        targetValue = if (isBoosting) Color(0xFF070B14) else Color.White,
+        animationSpec = tween(durationMillis = 150),
+        label = "boost_label_tint",
+    )
     val density = LocalDensity.current
     val trackStroke = remember(density) { with(density) { 3.5.dp.toPx() } }
     val arcStroke = remember(density) { with(density) { 4.dp.toPx() } }
@@ -1373,17 +1470,17 @@ private fun BoostPadButton(
         modifier = Modifier
             .size(buttonSize)
             .clip(CircleShape)
-            .background(
-                Brush.radialGradient(
-                    if (isBoosting) listOf(Color(0xFFFFE066), Color(0xFFD99B00))
-                    else listOf(Color(0xCC13203A), Color(0xCC070D19))
-                )
+            .background(Brush.radialGradient(listOf(bgInner, bgOuter)))
+            .border(
+                width = if (isBoosting) 1.5.dp else 1.dp,
+                color = ringColor.copy(alpha = if (isBoosting) 0.9f else 0.4f),
+                shape = CircleShape,
             )
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
-                    onBoostHeld(true)
+                    currentOnBoostHeld(true)
                     try {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Main)
@@ -1395,7 +1492,7 @@ private fun BoostPadButton(
                             change.consume()
                         }
                     } finally {
-                        onBoostHeld(false)
+                        currentOnBoostHeld(false)
                     }
                 }
             }
@@ -1404,13 +1501,13 @@ private fun BoostPadButton(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
-                color = activeColor.copy(alpha = 0.25f),
+                color = ringColor.copy(alpha = 0.25f),
                 style = Stroke(width = trackStroke),
             )
             drawArc(
-                color = activeColor,
+                color = ringColor,
                 startAngle = -90f,
-                sweepAngle = 360f * energyFraction,
+                sweepAngle = 360f * clampedEnergy,
                 useCenter = false,
                 style = Stroke(width = arcStroke, cap = StrokeCap.Round),
             )
@@ -1419,13 +1516,13 @@ private fun BoostPadButton(
             Icon(
                 Icons.Filled.Bolt,
                 contentDescription = "Boost",
-                tint = if (isBoosting) Color(0xFF070B14) else activeColor,
+                tint = contentTint,
                 modifier = Modifier.size(34.dp),
             )
             Text(
                 text = "BOOST",
                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp),
-                color = if (isBoosting) Color(0xFF070B14) else Color.White,
+                color = labelTint,
                 fontWeight = FontWeight.Bold,
             )
         }

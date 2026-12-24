@@ -310,6 +310,108 @@ void main() {
         baseColor = mix(baseColor, whiteHot, smoothstep(0.84, 0.99, magmaFlow) * 0.45);
         patternGlow = fissure * 0.55 + river * 0.78 + heatCore * 0.85;
         localSpecBoost = 1.68;
+    } else if (uPatternType == 14) {
+        // Golden Panda: fluffy butter-yellow fur + warm amber-gold bands + cream belly
+        float tuft = sin(vUv.x * 26.0 + uSegmentPhase * 1.4) * cos(vUv.y * 16.0 - uSegmentPhase);
+        float softBand = smoothstep(0.42, 0.85, sin(uSegmentPhase * 0.75 + vUv.y * 3.0));
+        baseColor = mix(uColorPrimary, uColorBelly, smoothstep(0.0, 0.65, tuft) * 0.42);
+        baseColor = mix(baseColor, uColorSecondary, softBand * 0.34);
+        float bellyMask = smoothstep(-0.08, -0.52, N.y);
+        baseColor = mix(baseColor, uColorBelly, bellyMask * 0.82);
+        N = normalize(N + vec3(tuft * 0.14, tuft * 0.08, 0.0));
+        localSpecBoost = 0.68;
+    } else if (uPatternType == 15) {
+        // Arctic Fox: silky snow-white fur + crimson dorsal shimmer + charcoal side tips
+        float fur = sin(vUv.x * 28.0 + uSegmentPhase * 1.2) * cos(vUv.y * 14.0);
+        float edgeTip = smoothstep(0.55, 0.92, abs(N.x)) * smoothstep(0.2, 0.8, sin(uSegmentPhase * 0.9));
+        baseColor = mix(uColorPrimary, vec3(1.0), smoothstep(0.0, 0.6, fur) * 0.25);
+        baseColor = mix(baseColor, uColorSecondary, edgeTip * 0.32);
+        float bellyMask = smoothstep(-0.18, -0.60, N.y);
+        baseColor = mix(baseColor, uColorBelly, bellyMask * 0.35);
+        N = normalize(N + vec3(fur * 0.12, 0.0, 0.0));
+        localSpecBoost = 0.82;
+    } else if (uPatternType == 16) {
+        // Peacock Royal: electric indigo body + emerald & gold layered eye-feathers
+        vec2 fc = vec2(vUv.x * 8.0, vUv.y * 6.0 + uSegmentPhase * 0.42);
+        float fShift = mod(floor(fc.y), 2.0) * 0.5;
+        vec2 fg = fract(vec2(fc.x + fShift, fc.y)) - 0.5;
+        float dist = length(fg * vec2(1.0, 1.35));
+        float emeraldRing = smoothstep(0.22, 0.34, dist) * (1.0 - smoothstep(0.36, 0.46, dist));
+        float goldEye = 1.0 - smoothstep(0.10, 0.20, dist);
+        baseColor = mix(uColorPrimary, uColorSecondary, emeraldRing * 0.95);
+        baseColor = mix(baseColor, uColorBelly, goldEye * 0.92);
+        patternGlow = (emeraldRing * 0.42 + goldEye * 0.50);
+        localSpecBoost = 1.48;
+    } else if (uPatternType == 17) {
+        // Forest Bear: plush chocolate fur with mocha tufts & light tan belly
+        float fur = sin(vUv.x * 24.0 + uSegmentPhase * 1.1) * sin(vUv.y * 18.0 + uSegmentPhase * 0.7);
+        baseColor = mix(uColorPrimary, uColorSecondary, smoothstep(-0.2, 0.7, fur) * 0.58);
+        float bellyMask = smoothstep(-0.08, -0.50, N.y);
+        baseColor = mix(baseColor, uColorBelly, bellyMask * 0.78);
+        N = normalize(N + vec3(fur * 0.16, 0.0, 0.0));
+        localSpecBoost = 0.62;
+    } else if (uPatternType == 18) {
+        // Mecha Striker: silver-white armored plates + crimson/blue energy ribs + gold seam
+        float segBand = fract(vUv.y * 2.5 + uSegmentPhase * 0.35);
+        float panel = smoothstep(0.12, 0.20, segBand) * (1.0 - smoothstep(0.80, 0.88, segBand));
+        float wingTrim = smoothstep(0.50, 0.82, abs(N.x));
+        float blueSpine = smoothstep(0.70, 0.92, N.y);
+        baseColor = mix(vec3(0.95, 0.78, 0.18), uColorPrimary, panel);
+        baseColor = mix(baseColor, uColorSecondary, wingTrim * (1.0 - panel * 0.55));
+        baseColor = mix(baseColor, uColorBelly, blueSpine * 0.85);
+        patternGlow = blueSpine * 0.52 + (1.0 - panel) * 0.22;
+        localSpecBoost = 1.80;
+    } else if (uPatternType == 19) {
+        // Chill Sloth: banded warm taupe fur rings with cocoa accents & soft sand belly
+        float band = 0.5 + 0.5 * sin(uSegmentPhase * 1.1 + vUv.y * 7.5);
+        float fur = sin(vUv.x * 22.0 + uSegmentPhase) * 0.18;
+        baseColor = mix(uColorPrimary, uColorSecondary, smoothstep(0.60, 0.92, band + fur) * 0.68);
+        float bellyMask = smoothstep(-0.10, -0.52, N.y);
+        baseColor = mix(baseColor, uColorBelly, bellyMask * 0.72);
+        localSpecBoost = 0.55;
+    } else if (uPatternType == 20) {
+        // Steam Express: cobalt locomotive cars + crimson stripe + brass gold boiler bands
+        float carPos = fract(uSegmentPhase * 0.24 + vUv.y * 0.45);
+        float redStripe = smoothstep(0.32, 0.38, carPos) * (1.0 - smoothstep(0.62, 0.68, carPos));
+        float brassRim = (1.0 - smoothstep(0.0, 0.09, abs(carPos - 0.14))) + (1.0 - smoothstep(0.0, 0.09, abs(carPos - 0.86)));
+        float windowGlow = step(0.42, abs(N.x)) * (1.0 - step(0.75, abs(N.x))) * smoothstep(0.38, 0.44, carPos) * (1.0 - smoothstep(0.56, 0.62, carPos));
+        baseColor = mix(uColorPrimary, uColorSecondary, redStripe * 0.92);
+        baseColor = mix(baseColor, uColorBelly, clamp(brassRim, 0.0, 1.0) * 0.96);
+        baseColor = mix(baseColor, vec3(1.0, 0.94, 0.64), windowGlow * 0.88);
+        patternGlow = windowGlow * 0.72 + clamp(brassRim, 0.0, 1.0) * 0.24;
+        localSpecBoost = 1.65;
+    } else if (uPatternType == 21) {
+        // Cloud Unicorn: pastel lavender pearl spots + rainbow magenta/cyan shimmer
+        vec2 uc = vec2(vUv.x * 10.0, vUv.y * 8.0 + uSegmentPhase * 0.42);
+        float uShift = mod(floor(uc.y), 2.0) * 0.5;
+        vec2 ug = fract(vec2(uc.x + uShift, uc.y)) - 0.5;
+        float spot = 1.0 - smoothstep(0.18, 0.32, length(ug));
+        float rainbow = 0.5 + 0.5 * sin(uSegmentPhase * 0.55 - uTime * 2.2);
+        vec3 pastelAccent = mix(uColorSecondary, vec3(0.38, 0.88, 1.00), rainbow);
+        float maneStripe = smoothstep(0.74, 0.94, N.y);
+        baseColor = mix(uColorPrimary, vec3(1.0, 0.96, 1.0), spot * 0.42);
+        baseColor = mix(baseColor, pastelAccent, maneStripe * 0.85);
+        float bellyMask = smoothstep(-0.18, -0.58, N.y);
+        baseColor = mix(baseColor, uColorBelly, bellyMask * 0.28);
+        patternGlow = maneStripe * 0.48 + spot * 0.16;
+        localSpecBoost = 1.18;
+    } else if (uPatternType == 22) {
+        // Midnight Cat: sleek obsidian charcoal fur + subtle violet rim & velvety sheen
+        float sleek = sin(vUv.x * 26.0 + uSegmentPhase * 0.9) * 0.12;
+        float velvet = smoothstep(0.35, 0.90, abs(N.x));
+        baseColor = mix(uColorPrimary, vec3(0.06, 0.05, 0.08), smoothstep(0.0, 0.12, sleek) * 0.42);
+        baseColor = mix(baseColor, uColorSecondary, velvet * 0.22);
+        patternGlow = velvet * 0.18;
+        localSpecBoost = 1.24;
+    } else if (uPatternType == 23) {
+        // White Tiger: frost-white fur + sharp charcoal-black tiger stripes + subtle cyan glint
+        float wave = sin(vUv.x * 4.5 + uSegmentPhase * 0.3) * 0.28;
+        float stripe = sin(uSegmentPhase * 1.65 + vUv.y * 8.5 + wave);
+        float blackMask = smoothstep(0.44, 0.62, stripe) * (1.0 - smoothstep(0.45, 0.72, abs(N.x)) * 0.22);
+        float bellyMask = smoothstep(-0.12, -0.54, N.y);
+        baseColor = mix(uColorPrimary, uColorSecondary, blackMask);
+        baseColor = mix(baseColor, vec3(0.98, 0.99, 1.0), bellyMask * 0.65);
+        localSpecBoost = mix(0.88, 1.15, 1.0 - blackMask);
     }
 
     // 3-point commercial studio illumination: warm key, cool fill, floor bounce, Fresnel rim

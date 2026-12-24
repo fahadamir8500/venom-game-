@@ -396,6 +396,16 @@ fun ShopScreen(
                                     10 -> "Solar Dragon Armor"
                                     11 -> "Sakura Dragon Pearls"
                                     12 -> "Emerald Apex Dragon"
+                                    13 -> "Golden Fluffy Coat"
+                                    14 -> "Snowy Fox Fur"
+                                    15 -> "Royal Feather Scales"
+                                    16 -> "Warm Teddy Fur"
+                                    17 -> "Armored Mecha Plating"
+                                    18 -> "Banded Plush Fur"
+                                    19 -> "Vintage Brass Boiler"
+                                    20 -> "Pastel Cloud Shimmer"
+                                    21 -> "Sleek Obsidian Coat"
+                                    22 -> "Frosted Tiger Stripes"
                                     else -> if (skin.metallic > 0.7f) "Metallic Finish" else if (skin.emissive > 0.4f) "Glow Finish" else "Scaled Finish"
                                 }
                                 CosmeticItemCard(
@@ -521,7 +531,10 @@ private fun skinCategoryIcon(skin: SnakeSkin): ImageVector = when {
     skin.patternType == 6 -> Icons.Filled.NightsStay
     skin.patternType == 2 || skin.patternType == 7 -> Icons.Filled.Bolt
     skin.patternType == 8 -> Icons.Filled.Science
-    skin.patternType == 9 -> Icons.Filled.AutoAwesome
+    skin.patternType == 9 || skin.patternType == 15 || skin.patternType == 20 -> Icons.Filled.AutoAwesome
+    skin.patternType == 14 -> Icons.Filled.AcUnit
+    skin.patternType == 17 || skin.patternType == 19 -> Icons.Filled.Bolt
+    skin.patternType == 21 -> Icons.Filled.NightsStay
     else -> Icons.Filled.Shield
 }
 
@@ -904,6 +917,91 @@ private fun SkinPatternSwatch(
                     }
                     drawPath(spikes, color = secondary, style = Stroke(width = 4.8f, cap = StrokeCap.Round))
                     drawLine(Color(0xFFFFA726), Offset(w * 0.18f, h * 0.78f), Offset(w * 0.82f, h * 0.78f), strokeWidth = 4.4f, cap = StrokeCap.Round)
+                }
+                13 -> {
+                    // Golden Panda — creamy ears & cute panda eye spots
+                    drawCircle(secondary, radius = 8f, center = Offset(w * 0.25f, h * 0.26f))
+                    drawCircle(secondary, radius = 8f, center = Offset(w * 0.75f, h * 0.26f))
+                    drawCircle(Color(0xFF1A1410), radius = 4.2f, center = Offset(w * 0.36f, h * 0.56f))
+                    drawCircle(Color(0xFF1A1410), radius = 4.2f, center = Offset(w * 0.64f, h * 0.56f))
+                    drawCircle(Color(0xFF1A1410), radius = 2.8f, center = Offset(w * 0.50f, h * 0.68f))
+                }
+                14 -> {
+                    // Arctic Fox — pointed ears with crimson inner triangles
+                    val leftEar = Path().apply {
+                        moveTo(w * 0.20f, h * 0.44f); lineTo(w * 0.30f, h * 0.16f); lineTo(w * 0.42f, h * 0.40f); close()
+                    }
+                    val rightEar = Path().apply {
+                        moveTo(w * 0.58f, h * 0.40f); lineTo(w * 0.70f, h * 0.16f); lineTo(w * 0.80f, h * 0.44f); close()
+                    }
+                    drawPath(leftEar, color = secondary)
+                    drawPath(rightEar, color = secondary)
+                    drawCircle(Color(0xFF181A1F), radius = 3.2f, center = Offset(w * 0.50f, h * 0.70f))
+                }
+                15 -> {
+                    // Peacock Royal — emerald & gold eye feather
+                    drawOval(color = secondary, topLeft = Offset(w * 0.22f, h * 0.18f), size = Size(w * 0.56f, h * 0.64f))
+                    drawOval(color = Color(0xFFFFD54F), topLeft = Offset(w * 0.32f, h * 0.28f), size = Size(w * 0.36f, h * 0.42f))
+                    drawCircle(primary, radius = 6.5f, center = Offset(w * 0.50f, h * 0.48f))
+                }
+                16 -> {
+                    // Forest Bear — round ears & warm tan snout
+                    drawCircle(secondary, radius = 7.5f, center = Offset(w * 0.24f, h * 0.26f))
+                    drawCircle(secondary, radius = 7.5f, center = Offset(w * 0.76f, h * 0.26f))
+                    drawOval(color = Color(0xFFD6B88F), topLeft = Offset(w * 0.30f, h * 0.48f), size = Size(w * 0.40f, h * 0.28f))
+                    drawCircle(Color(0xFF1E1410), radius = 3.6f, center = Offset(w * 0.50f, h * 0.56f))
+                }
+                17 -> {
+                    // Mecha Striker — armored V-crest & blue visor
+                    val vCrest = Path().apply {
+                        moveTo(w * 0.16f, h * 0.30f); lineTo(w * 0.50f, h * 0.52f); lineTo(w * 0.84f, h * 0.30f)
+                    }
+                    drawPath(vCrest, color = secondary, style = Stroke(width = 5f, cap = StrokeCap.Round))
+                    drawLine(Color(0xFF1E8FFF), Offset(w * 0.22f, h * 0.68f), Offset(w * 0.78f, h * 0.68f), strokeWidth = 5f, cap = StrokeCap.Round)
+                    drawCircle(Color(0xFFFFD54F), radius = 4f, center = Offset(w * 0.50f, h * 0.28f))
+                }
+                18 -> {
+                    // Chill Sloth — banded tan oval mask
+                    drawOval(color = secondary, topLeft = Offset(w * 0.18f, h * 0.36f), size = Size(w * 0.28f, h * 0.30f))
+                    drawOval(color = secondary, topLeft = Offset(w * 0.54f, h * 0.36f), size = Size(w * 0.28f, h * 0.30f))
+                    drawCircle(Color(0xFF18110C), radius = 3.4f, center = Offset(w * 0.32f, h * 0.50f))
+                    drawCircle(Color(0xFF18110C), radius = 3.4f, center = Offset(w * 0.68f, h * 0.50f))
+                }
+                19 -> {
+                    // Steam Express — red stripe, brass bands & glowing headlamp
+                    drawLine(secondary, Offset(w * 0.12f, h * 0.50f), Offset(w * 0.88f, h * 0.50f), strokeWidth = 7f)
+                    drawLine(Color(0xFFFFC845), Offset(w * 0.28f, h * 0.18f), Offset(w * 0.28f, h * 0.82f), strokeWidth = 3.2f)
+                    drawLine(Color(0xFFFFC845), Offset(w * 0.72f, h * 0.18f), Offset(w * 0.72f, h * 0.82f), strokeWidth = 3.2f)
+                    drawCircle(Color(0xFFFFF3B0), radius = 6.2f, center = Offset(w * 0.50f, h * 0.50f))
+                }
+                20 -> {
+                    // Cloud Unicorn — rainbow mane streak & golden horn
+                    val horn = Path().apply {
+                        moveTo(w * 0.42f, h * 0.48f); lineTo(w * 0.50f, h * 0.12f); lineTo(w * 0.58f, h * 0.48f); close()
+                    }
+                    drawPath(horn, color = Color(0xFFFFD54F))
+                    drawLine(secondary, Offset(w * 0.16f, h * 0.64f), Offset(w * 0.84f, h * 0.64f), strokeWidth = 5f, cap = StrokeCap.Round)
+                    drawLine(Color(0xFF38BDF8), Offset(w * 0.24f, h * 0.78f), Offset(w * 0.76f, h * 0.78f), strokeWidth = 4f, cap = StrokeCap.Round)
+                }
+                21 -> {
+                    // Midnight Cat — violet inner ears & glowing amber-red eyes
+                    val earL = Path().apply { moveTo(w * 0.18f, h * 0.42f); lineTo(w * 0.28f, h * 0.16f); lineTo(w * 0.40f, h * 0.40f); close() }
+                    val earR = Path().apply { moveTo(w * 0.60f, h * 0.40f); lineTo(w * 0.72f, h * 0.16f); lineTo(w * 0.82f, h * 0.42f); close() }
+                    drawPath(earL, color = secondary)
+                    drawPath(earR, color = secondary)
+                    drawCircle(Color(0xFFFF4040), radius = 5.4f, center = Offset(w * 0.34f, h * 0.60f))
+                    drawCircle(Color(0xFFFF4040), radius = 5.4f, center = Offset(w * 0.66f, h * 0.60f))
+                    drawCircle(Color.White, radius = 2.0f, center = Offset(w * 0.33f, h * 0.58f))
+                    drawCircle(Color.White, radius = 2.0f, center = Offset(w * 0.65f, h * 0.58f))
+                }
+                22 -> {
+                    // White Tiger — sharp charcoal stripes & icy blue eyes
+                    drawLine(secondary, Offset(w * 0.14f, h * 0.26f), Offset(w * 0.44f, h * 0.34f), strokeWidth = 4.2f, cap = StrokeCap.Round)
+                    drawLine(secondary, Offset(w * 0.86f, h * 0.26f), Offset(w * 0.56f, h * 0.34f), strokeWidth = 4.2f, cap = StrokeCap.Round)
+                    drawLine(secondary, Offset(w * 0.14f, h * 0.74f), Offset(w * 0.46f, h * 0.66f), strokeWidth = 4.2f, cap = StrokeCap.Round)
+                    drawLine(secondary, Offset(w * 0.86f, h * 0.74f), Offset(w * 0.54f, h * 0.66f), strokeWidth = 4.2f, cap = StrokeCap.Round)
+                    drawCircle(Color(0xFF38BDF8), radius = 4.4f, center = Offset(w * 0.36f, h * 0.50f))
+                    drawCircle(Color(0xFF38BDF8), radius = 4.4f, center = Offset(w * 0.64f, h * 0.50f))
                 }
                 else -> {
                     val d = Path().apply {

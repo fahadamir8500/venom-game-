@@ -400,10 +400,11 @@ class ArenaGLRenderer(
                 targetHeadY = hr * 0.78f + hr * 2.55f
                 targetHeadZ = head.z
                 foundTarget = true
+                isSlayer = simulation.bossDefeatedLabelActive && s.uid == simulation.bossSlayerUid
                 break
             }
         }
-        if (!foundTarget) {
+        if (!foundTarget && simulation.bossDefeatedLabelActive) {
             val slayerUid = simulation.bossSlayerUid
             if (!slayerUid.isNullOrBlank()) {
                 for (i in simulation.snakes.indices) {
@@ -1884,6 +1885,175 @@ class ArenaGLRenderer(
                     )
                 }
             }
+            "golden_panda" -> {
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = headX - fwdX * headRadius * 0.16f + rightX * side * headRadius * 0.58f,
+                        ty = headY + headRadius * 0.82f,
+                        tz = headZ - fwdZ * headRadius * 0.16f + rightZ * side * headRadius * 0.58f,
+                        sx = headRadius * 0.28f, sy = headRadius * 0.28f, sz = headRadius * 0.20f,
+                        primary = PANDA_AMBER_RGB, secondary = PANDA_AMBER_RGB, belly = PANDA_AMBER_RGB,
+                        metallic = 0.12f, emissive = 0.14f,
+                    )
+                }
+            }
+            "arctic_fox" -> {
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.14f + rightX * side * headRadius * 0.50f,
+                        ty = headY + headRadius * 0.92f,
+                        tz = headZ - fwdZ * headRadius * 0.14f + rightZ * side * headRadius * 0.50f,
+                        rotYDeg = yawDeg, rotXDeg = -10f, rotZDeg = side * -18f,
+                        sx = headRadius * 0.24f, sy = headRadius * 0.62f, sz = headRadius * 0.22f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = FOX_CRIMSON_RGB, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.16f, emissive = 0.16f,
+                    )
+                }
+            }
+            "peacock_royal" -> {
+                drawMeshPart(
+                    mesh = coneMesh,
+                    tx = headX - fwdX * headRadius * 0.18f,
+                    ty = headY + headRadius * 1.02f,
+                    tz = headZ - fwdZ * headRadius * 0.18f,
+                    rotYDeg = yawDeg, rotXDeg = -20f,
+                    sx = headRadius * 0.18f, sy = headRadius * 0.72f, sz = headRadius * 0.18f,
+                    primary = PEACOCK_EMERALD_RGB, secondary = ZAMO_GOLD_RGB, belly = PEACOCK_EMERALD_RGB,
+                    metallic = 0.68f, emissive = 0.55f,
+                )
+                drawMeshPart(
+                    mesh = sphereMesh,
+                    tx = headX - fwdX * headRadius * 0.24f,
+                    ty = headY + headRadius * 1.30f,
+                    tz = headZ - fwdZ * headRadius * 0.24f,
+                    sx = headRadius * 0.14f, sy = headRadius * 0.14f, sz = headRadius * 0.14f,
+                    primary = ZAMO_GOLD_RGB, secondary = PEACOCK_EMERALD_RGB, belly = ZAMO_GOLD_RGB,
+                    metallic = 0.85f, emissive = 0.72f,
+                )
+            }
+            "forest_bear" -> {
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = headX - fwdX * headRadius * 0.16f + rightX * side * headRadius * 0.58f,
+                        ty = headY + headRadius * 0.82f,
+                        tz = headZ - fwdZ * headRadius * 0.16f + rightZ * side * headRadius * 0.58f,
+                        sx = headRadius * 0.27f, sy = headRadius * 0.27f, sz = headRadius * 0.18f,
+                        primary = BEAR_BROWN_RGB, secondary = BEAR_TAN_RGB, belly = BEAR_TAN_RGB,
+                        metallic = 0.08f, emissive = 0.08f,
+                    )
+                }
+            }
+            "mecha_striker" -> {
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.08f + rightX * side * headRadius * 0.44f,
+                        ty = headY + headRadius * 0.94f,
+                        tz = headZ - fwdZ * headRadius * 0.08f + rightZ * side * headRadius * 0.44f,
+                        rotYDeg = yawDeg, rotXDeg = -28f, rotZDeg = side * -38f,
+                        sx = headRadius * 0.16f, sy = headRadius * 0.76f, sz = headRadius * 0.16f,
+                        primary = MECHA_RED_RGB, secondary = ZAMO_GOLD_RGB, belly = MECHA_BLUE_RGB,
+                        metallic = 0.92f, emissive = 0.45f,
+                    )
+                }
+                drawMeshPart(
+                    mesh = coneMesh,
+                    tx = headX + fwdX * headRadius * 0.28f,
+                    ty = headY + headRadius * 0.88f,
+                    tz = headZ + fwdZ * headRadius * 0.28f,
+                    rotYDeg = yawDeg, rotXDeg = 22f,
+                    sx = headRadius * 0.14f, sy = headRadius * 0.58f, sz = headRadius * 0.14f,
+                    primary = ZAMO_GOLD_RGB, secondary = MECHA_BLUE_RGB, belly = ZAMO_GOLD_RGB,
+                    metallic = 0.94f, emissive = 0.62f,
+                )
+            }
+            "chill_sloth" -> {
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = headX - fwdX * headRadius * 0.16f + rightX * side * headRadius * 0.56f,
+                        ty = headY + headRadius * 0.76f,
+                        tz = headZ - fwdZ * headRadius * 0.16f + rightZ * side * headRadius * 0.56f,
+                        sx = headRadius * 0.22f, sy = headRadius * 0.22f, sz = headRadius * 0.16f,
+                        primary = SLOTH_COCOA_RGB, secondary = SLOTH_COCOA_RGB, belly = BEAR_TAN_RGB,
+                        metallic = 0.06f, emissive = 0.05f,
+                    )
+                }
+            }
+            "steam_express" -> {
+                // Brass boiler smokestack + glowing golden headlamp
+                drawMeshPart(
+                    mesh = cylinderMesh,
+                    tx = headX - fwdX * headRadius * 0.08f,
+                    ty = headY + headRadius * 0.92f,
+                    tz = headZ - fwdZ * headRadius * 0.08f,
+                    sx = headRadius * 0.24f, sy = headRadius * 0.44f, sz = headRadius * 0.24f,
+                    primary = EXPRESS_BRASS_RGB, secondary = MECHA_RED_RGB, belly = EXPRESS_BRASS_RGB,
+                    metallic = 0.92f, emissive = 0.30f,
+                )
+                drawMeshPart(
+                    mesh = sphereMesh,
+                    tx = headX + fwdX * headRadius * 1.02f,
+                    ty = headY + headRadius * 0.30f,
+                    tz = headZ + fwdZ * headRadius * 1.02f,
+                    sx = headRadius * 0.22f, sy = headRadius * 0.22f, sz = headRadius * 0.16f,
+                    primary = GOLD_ORB_C, secondary = EYE_CATCHLIGHT_RGB, belly = GOLD_ORB_A,
+                    metallic = 0.55f, emissive = 0.98f,
+                )
+            }
+            "cloud_unicorn" -> {
+                // Golden unicorn horn + pastel magenta mane crest
+                drawMeshPart(
+                    mesh = coneMesh,
+                    tx = headX + fwdX * headRadius * 0.36f,
+                    ty = headY + headRadius * 0.98f,
+                    tz = headZ + fwdZ * headRadius * 0.36f,
+                    rotYDeg = yawDeg, rotXDeg = 28f,
+                    sx = headRadius * 0.15f, sy = headRadius * 0.86f, sz = headRadius * 0.15f,
+                    primary = ZAMO_GOLD_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = ZAMO_GOLD_RGB,
+                    metallic = 0.86f, emissive = 0.65f,
+                )
+                drawMeshPart(
+                    mesh = sphereMesh,
+                    tx = headX - fwdX * headRadius * 0.18f,
+                    ty = headY + headRadius * 0.86f,
+                    tz = headZ - fwdZ * headRadius * 0.18f,
+                    sx = headRadius * 0.28f, sy = headRadius * 0.24f, sz = headRadius * 0.42f,
+                    primary = UNICORN_PINK_RGB, secondary = UNICORN_PINK_RGB, belly = ZAMO_CYAN_RGB,
+                    metallic = 0.32f, emissive = 0.48f,
+                )
+            }
+            "midnight_cat" -> {
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.14f + rightX * side * headRadius * 0.50f,
+                        ty = headY + headRadius * 0.92f,
+                        tz = headZ - fwdZ * headRadius * 0.14f + rightZ * side * headRadius * 0.50f,
+                        rotYDeg = yawDeg, rotXDeg = -8f, rotZDeg = side * -16f,
+                        sx = headRadius * 0.23f, sy = headRadius * 0.58f, sz = headRadius * 0.20f,
+                        primary = PUPIL_BLACK_RGB, secondary = CAT_VIOLET_RGB, belly = CAT_VIOLET_RGB,
+                        metallic = 0.35f, emissive = 0.28f,
+                    )
+                }
+            }
+            "white_tiger" -> {
+                for (side in EYE_SIDES) {
+                    drawMeshPart(
+                        mesh = coneMesh,
+                        tx = headX - fwdX * headRadius * 0.14f + rightX * side * headRadius * 0.52f,
+                        ty = headY + headRadius * 0.86f,
+                        tz = headZ - fwdZ * headRadius * 0.14f + rightZ * side * headRadius * 0.52f,
+                        rotYDeg = yawDeg, rotXDeg = -10f, rotZDeg = side * -22f,
+                        sx = headRadius * 0.22f, sy = headRadius * 0.44f, sz = headRadius * 0.18f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = PUPIL_BLACK_RGB, belly = TIGER_ICE_RGB,
+                        metallic = 0.20f, emissive = 0.16f,
+                    )
+                }
+            }
         }
 
         when (acc.id) {
@@ -2130,5 +2300,17 @@ class ArenaGLRenderer(
         private val SKILL_SHIELD_RGB = floatArrayOf(0.10f, 0.95f, 0.72f)
         private val SKILL_SPEED_RGB = floatArrayOf(0.92f, 0.30f, 1.00f)
         private val SKILL_HEAL_RGB = floatArrayOf(0.28f, 0.92f, 0.50f)
+        private val PANDA_AMBER_RGB = floatArrayOf(0.98f, 0.64f, 0.14f)
+        private val FOX_CRIMSON_RGB = floatArrayOf(0.92f, 0.18f, 0.26f)
+        private val PEACOCK_EMERALD_RGB = floatArrayOf(0.08f, 0.92f, 0.44f)
+        private val BEAR_BROWN_RGB = floatArrayOf(0.42f, 0.29f, 0.21f)
+        private val BEAR_TAN_RGB = floatArrayOf(0.84f, 0.72f, 0.56f)
+        private val MECHA_RED_RGB = floatArrayOf(0.94f, 0.18f, 0.20f)
+        private val MECHA_BLUE_RGB = floatArrayOf(0.10f, 0.56f, 0.98f)
+        private val SLOTH_COCOA_RGB = floatArrayOf(0.34f, 0.24f, 0.18f)
+        private val EXPRESS_BRASS_RGB = floatArrayOf(0.98f, 0.76f, 0.20f)
+        private val UNICORN_PINK_RGB = floatArrayOf(0.96f, 0.28f, 0.76f)
+        private val CAT_VIOLET_RGB = floatArrayOf(0.84f, 0.24f, 0.74f)
+        private val TIGER_ICE_RGB = floatArrayOf(0.46f, 0.80f, 0.96f)
     }
 }

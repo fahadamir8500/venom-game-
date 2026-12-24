@@ -58,6 +58,7 @@ class SnakeEntity(
     var alive: Boolean = true
     var boosting: Boolean = false
     var wantsBoost: Boolean = false
+    var boostLockedOut: Boolean = false
     var invulnTimer: Float = 2.4f
     var growPulse: Float = 0f
     var bankAngleDeg: Float = 0f
@@ -125,7 +126,7 @@ class SnakeEntity(
         }
     }
 
-    fun canBoost(): Boolean = alive && boostEnergy > 4f
+    fun canBoost(): Boolean = alive && !boostLockedOut && boostEnergy > 0.5f
 
     fun resetAt(x: Float, z: Float, initialAngle: Float, startMass: Float = 5.0f) {
         headX = x
@@ -142,6 +143,7 @@ class SnakeEntity(
         alive = true
         boosting = false
         wantsBoost = false
+        boostLockedOut = false
         invulnTimer = 2.4f
         growPulse = 0f
         bankAngleDeg = 0f
@@ -219,6 +221,7 @@ class SnakeEntity(
         alive = true
         boosting = false
         wantsBoost = false
+        boostLockedOut = false
         invulnTimer = 3.0f
         growPulse = 0.6f
         bankAngleDeg = 0f
@@ -389,6 +392,7 @@ data class LiveRankEntry(
     val length: Int,
     val isPlayer: Boolean,
     val skinId: String,
+    val isBoss: Boolean = false,
 )
 
 data class MinimapDot(
@@ -427,6 +431,12 @@ data class LootDropEvent(
     val z: Float,
     val coinCount: Int,
     val eventId: Long = 0L,
+)
+
+data class BossTransferEvent(
+    val newBossUid: String,
+    val defeatedBossName: String,
+    val killerName: String,
 )
 
 data class ArenaHudSnapshot(
@@ -469,6 +479,9 @@ data class ArenaHudSnapshot(
     val bossSlayerAlive: Boolean = false,
     val bossBadgeIsSlayer: Boolean = false,
     val bossDefeatedName: String? = null,
+    val bossDefeatedBannerText: String? = null,
+    val bossDefeatedLabelActive: Boolean = false,
+    val bossOwnerUid: String? = null,
     val nearestBossDist: Float = Float.MAX_VALUE,
     val effectiveArenaRadius: Float = 124f,
     val activeSkillId: String = "",
@@ -516,6 +529,7 @@ class ArenaSimulation(
     private val eliminatedUids = HashSet<String>(32)
     private val remoteProcessedClaims = HashMap<String, String>(16)
     private val pendingLootEvents = ArrayDeque<LootDropEvent>(32)
+    private val pendingBossEvents = ArrayDeque<BossTransferEvent>(8)
     private val processedLootEventIds = HashSet<Long>(96)
     private val processedLootEventOrder = ArrayDeque<Long>(96)
     private val deathLootSpawnedUids = HashSet<String>(32)
@@ -574,6 +588,9 @@ class ArenaSimulation(
     @Volatile var bossSlayerUid: String? = null
     @Volatile var bossBadgeIsSlayer: Boolean = false
     @Volatile var lastDefeatedBossName: String? = null
+    @Volatile var bossDefeatedLabelActive: Boolean = false
+    private var bossDefeatedBannerTimer: Float = 0f
+    private var bossDefeatedBannerText: String? = null
     @Volatile var nearestBossDist: Float = Float.MAX_VALUE
 
     private val isTrueEndless: Boolean
@@ -778,6 +795,9 @@ class ArenaSimulation(
         bossSlayerUid = null
         bossBadgeIsSlayer = false
         lastDefeatedBossName = null
+        bossDefeatedLabelActive = false
+        bossDefeatedBannerTimer = 0f
+        bossDefeatedBannerText = null
         nearestBossDist = Float.MAX_VALUE
         timeSec = 0f
         matchElapsedSec = 0f
@@ -789,6 +809,7 @@ class ArenaSimulation(
         localPickupClaimToken = ""
         remoteProcessedClaims.clear()
         pendingLootEvents.clear()
+        pendingBossEvents.clear()
         processedLootEventIds.clear()
         processedLootEventOrder.clear()
         deathLootSpawnedUids.clear()
@@ -955,6 +976,9 @@ class ArenaSimulation(
             entity.eyeId = rp.eyeId
             entity.accessoryId = rp.accessoryId
             entity.trailId = rp.resolvedTrailId()
+            if (bossSlayerUid != null) {
+                entity.isBoss = (entity.uid == bossSlayerUid)
+            }
             val remoteSkill = rp.resolvedActiveSkill()
             entity.activeSkillId = remoteSkill
             entity.activeSkillTimer = if (remoteSkill.isNotBlank()) 1.2f else 0f
@@ -1075,7 +1099,12 @@ class ArenaSimulation(
                 entity.resetAt(rx, rz, rAng, remoteMass)
                 entity.score = rb.score.toInt()
             }
-            entity.isBoss = rb.userId == BOSS_UID
+            val transferredBossUid = bossSlayerUid
+            entity.isBoss = if (transferredBossUid != null) {
+                entity.uid == transferredBossUid
+            } else {
+                rb.userId == BOSS_UID
+            }
             entity.skinId = rb.skinId
             entity.eyeId = rb.eyeId
             entity.accessoryId = rb.accessoryId
@@ -1511,6 +1540,13 @@ class ArenaSimulation(
                 killFeedTimer = (killFeedTimer - dt).coerceAtLeast(0f)
                 if (killFeedTimer == 0f) killFeedText = null
             }
+            if (bossDefeatedBannerTimer > 0f) {
+                bossDefeatedBannerTimer = (bossDefeatedBannerTimer - dt).coerceAtLeast(0f)
+                if (bossDefeatedBannerTimer == 0f) {
+                    bossDefeatedBannerText = null
+                    bossDefeatedLabelActive = false
+                }
+            }
         }
 
         val waveBoost = if (gameMode == GameMode.ENDLESS) (matchElapsedSec / 90f).coerceAtMost(0.45f) else 0f
@@ -1623,7 +1659,12 @@ class ArenaSimulation(
             val bankAlpha = 1f - kotlin.math.exp(-9.0f * dt)
             snake.bankAngleDeg = Math3D.lerp(snake.bankAngleDeg, targetBank, bankAlpha)
 
-            // Boost + Speed/Ghost skill handling
+            // Boost + Speed/Ghost skill handling with energy hysteresis to prevent rapid ON/OFF blinking at 0 stamina
+            if (!snake.wantsBoost) {
+                snake.boostLockedOut = false
+            } else if (snake.boostLockedOut && snake.boostEnergy >= 25f) {
+                snake.boostLockedOut = false
+            }
             val actuallyBoosting = snake.wantsBoost && snake.canBoost()
             snake.boosting = actuallyBoosting
             val speedScale = 1f + waveBoost * 0.16f
@@ -1642,6 +1683,10 @@ class ArenaSimulation(
             if (actuallyBoosting) {
                 // Drain boost energy bar ONLY — NEVER reduce snake body mass or earned length/score
                 snake.boostEnergy = (snake.boostEnergy - 22f * dt).coerceAtLeast(0f)
+                if (snake.boostEnergy <= 0.5f) {
+                    snake.boostLockedOut = true
+                    snake.boosting = false
+                }
                 snake.boostParticleAccum += dt
                 if (snake.boostParticleAccum >= 0.032f) {
                     snake.boostParticleAccum = 0f
@@ -1687,7 +1732,7 @@ class ArenaSimulation(
             var deadLocalBot: SnakeEntity? = null
             for (idx in snakes.indices) {
                 val s = snakes[idx]
-                if (!s.isPlayer && !s.isRemoteMultiplayer && !s.isBoss) {
+                if (!s.isPlayer && !s.isRemoteMultiplayer && !s.isBoss && s.uid != BOSS_UID) {
                     totalLocalBots++
                     if (s.alive) activeLocalBots++ else if (deadLocalBot == null) deadLocalBot = s
                 }
@@ -2072,28 +2117,82 @@ class ArenaSimulation(
         spawnScoreBasedCoins(x, z, coinCount.coerceIn(1, 26))
     }
 
+    @Synchronized
+    fun drainBossTransferEvents(): List<BossTransferEvent> {
+        if (pendingBossEvents.isEmpty()) return emptyList()
+        val copy = ArrayList<BossTransferEvent>(pendingBossEvents.size)
+        while (pendingBossEvents.isNotEmpty()) {
+            copy.add(pendingBossEvents.removeFirst())
+        }
+        return copy
+    }
+
+    @Synchronized
+    fun applyRemoteBossTransfer(newBossUid: String, defeatedBossName: String, killerName: String) {
+        if (isShowcaseMode || newBossUid.isBlank()) return
+        val newBoss = snakes.firstOrNull { it.uid == newBossUid } ?: return
+        transferBossTitle(
+            newBoss = newBoss,
+            defeatedBossName = defeatedBossName.ifBlank { "BOSS" },
+            killerDisplayName = killerName.ifBlank { newBoss.name },
+            emitSyncEvent = false,
+        )
+    }
+
+    private fun enforceSingleBossInvariant(ownerUid: String?) {
+        for (i in snakes.indices) {
+            val s = snakes[i]
+            s.isBoss = ownerUid != null && s.uid == ownerUid
+        }
+    }
+
+    private fun transferBossTitle(
+        newBoss: SnakeEntity,
+        defeatedBossName: String,
+        killerDisplayName: String,
+        emitSyncEvent: Boolean = true,
+    ) {
+        enforceSingleBossInvariant(newBoss.uid)
+        newBoss.bossSkillCooldown = 8.5f
+        newBoss.bossSkillIndex = 0
+        bossSlayerUid = newBoss.uid
+        lastDefeatedBossName = defeatedBossName
+        val bannerText = "$killerDisplayName Defeated the BOSS!"
+        bossDefeatedBannerText = bannerText
+        bossDefeatedBannerTimer = 3.8f
+        bossDefeatedLabelActive = true
+        killFeedText = bannerText
+        killFeedTimer = 3.8f
+        if (emitSyncEvent && gameMode == GameMode.BLUETOOTH_MULTIPLAYER && pendingBossEvents.size < 8) {
+            pendingBossEvents.addLast(BossTransferEvent(newBoss.uid, defeatedBossName, killerDisplayName))
+        }
+    }
+
     private fun killSnake(victim: SnakeEntity, killer: SnakeEntity?, reason: String) {
         if (!victim.alive) return
+        val victimWasBoss = victim.isBoss
         victim.alive = false
         if (!isShowcaseMode) {
             eliminatedUids.add(victim.uid)
         }
         val aliveAfter = snakes.count { it.alive }
-        val rawBossName = if (victim.isBoss) {
+        val rawBossName = if (victimWasBoss) {
             victim.name.removePrefix("BOSS ").trim().ifBlank { victim.name }.uppercase()
         } else ""
         if (killer != null) {
             killer.kills += 1
-            val bounty = if (victim.isBoss) 500 else 150
+            val bounty = if (victimWasBoss) 500 else 150
             killer.score += bounty
-            if (victim.isBoss && killer.isPlayer) {
+            if (victimWasBoss && killer.isPlayer) {
                 killer.coinsCollected += 15
             }
-            if (victim.isBoss && !isShowcaseMode) {
-                bossSlayerUid = killer.uid
-                lastDefeatedBossName = rawBossName
-                killFeedText = "$rawBossName BOSS DEFEATED!"
-                killFeedTimer = 2.8f
+            if (victimWasBoss && !isShowcaseMode) {
+                transferBossTitle(
+                    newBoss = killer,
+                    defeatedBossName = rawBossName,
+                    killerDisplayName = killer.name.ifBlank { "Player" },
+                    emitSyncEvent = true,
+                )
             } else if (killer.isPlayer && !isShowcaseMode) {
                 killFeedText = "KO ${victim.name.uppercase()} +150"
                 killFeedTimer = 1.7f
@@ -2101,10 +2200,14 @@ class ArenaSimulation(
                 killFeedText = "${victim.name.uppercase()} OUT • $aliveAfter LEFT"
                 killFeedTimer = 1.6f
             }
-        } else if (victim.isBoss && !isShowcaseMode) {
+        } else if (victimWasBoss && !isShowcaseMode) {
+            victim.isBoss = false
             lastDefeatedBossName = rawBossName
+            bossDefeatedBannerText = "$rawBossName BOSS DEFEATED!"
+            bossDefeatedBannerTimer = 3.2f
+            bossDefeatedLabelActive = false
             killFeedText = "$rawBossName BOSS DEFEATED!"
-            killFeedTimer = 2.4f
+            killFeedTimer = 3.2f
         } else if (!isShowcaseMode && !victim.isPlayer && (gameMode.isMultiplayer || gameMode == GameMode.ARENA_BATTLE) && killFeedTimer <= 0.4f) {
             killFeedText = "${victim.name.uppercase()} OUT • $aliveAfter LEFT"
             killFeedTimer = 1.6f
@@ -2113,7 +2216,7 @@ class ArenaSimulation(
         val skin = CosmeticCatalog.skinById(victim.skinId)
         val segs = victim.segments
         // Score-scaled GOLD_COIN drops in a clear circular formation (EVERY valid snake death drops >= 1 coin, exactly once)
-        val coinCount = if (victim.isBoss) {
+        val coinCount = if (victimWasBoss) {
             (6 + victim.score / 50).coerceIn(6, 26)
         } else {
             (1 + victim.score / 85).coerceIn(1, 18)
@@ -2510,6 +2613,7 @@ class ArenaSimulation(
                     length = it.displayLength,
                     isPlayer = it.id == playerId,
                     skinId = it.skinId,
+                    isBoss = it.isBoss,
                 )
             )
         }
@@ -2661,6 +2765,9 @@ class ArenaSimulation(
             bossSlayerAlive = bossSlayerAlive,
             bossBadgeIsSlayer = bossBadgeIsSlayer,
             bossDefeatedName = lastDefeatedBossName,
+            bossDefeatedBannerText = bossDefeatedBannerText,
+            bossDefeatedLabelActive = bossDefeatedLabelActive,
+            bossOwnerUid = bossSnake?.uid,
             nearestBossDist = computedBossDist,
             effectiveArenaRadius = effectiveArenaRadius,
             activeSkillId = activeSkill?.id.orEmpty(),

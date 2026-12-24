@@ -851,6 +851,12 @@ class GameViewModel(
                     bluetoothManager.drainLootDropEvents().forEach { loot ->
                         simulation.spawnRemoteLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId)
                     }
+                    simulation.drainBossTransferEvents().forEach { ev ->
+                        bluetoothManager.sendBossTransfer(ev.newBossUid, ev.defeatedBossName, ev.killerName)
+                    }
+                    bluetoothManager.drainBossTransferEvents().forEach { ev ->
+                        simulation.applyRemoteBossTransfer(ev.newBossUid, ev.defeatedBossName, ev.killerName)
+                    }
                     if (isHost) {
                         simulation.drainLootDropEvents().forEach { loot ->
                             bluetoothManager.sendLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId)

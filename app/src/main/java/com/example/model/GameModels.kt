@@ -394,7 +394,7 @@ data class SnakeSkin(
     val bellyRgb: FloatArray,
     val metallic: Float,
     val emissive: Float,
-    val patternType: Int, // 0=scales..9=galaxy, 10=zamo, 11=lishu, 12=zaman
+    val patternType: Int, // 0=scales..9=galaxy, 10=zamo, 11=lishu, 12=zaman, 13..22=new animal/mecha/express/unicorn skins
     val isLegendary: Boolean = false,
     val outlineRgb: FloatArray? = null,
 )
@@ -493,6 +493,56 @@ object CosmeticCatalog {
             id = "void_nebula", name = "Void Nebula", category = "Neon", costCoins = 600,
             primaryRgb = floatArrayOf(0.58f, 0.22f, 0.98f), secondaryRgb = floatArrayOf(0.05f, 0.92f, 0.82f),
             bellyRgb = floatArrayOf(0.12f, 0.08f, 0.25f), metallic = 0.65f, emissive = 0.58f, patternType = 3,
+        ),
+        SnakeSkin(
+            id = "golden_panda", name = "Golden Panda", category = "Animals", costCoins = 240,
+            primaryRgb = floatArrayOf(1.00f, 0.93f, 0.60f), secondaryRgb = floatArrayOf(0.98f, 0.64f, 0.14f),
+            bellyRgb = floatArrayOf(1.00f, 0.98f, 0.86f), metallic = 0.12f, emissive = 0.14f, patternType = 13,
+        ),
+        SnakeSkin(
+            id = "arctic_fox", name = "Arctic Fox", category = "Animals", costCoins = 260,
+            primaryRgb = floatArrayOf(0.96f, 0.97f, 1.00f), secondaryRgb = floatArrayOf(0.92f, 0.18f, 0.26f),
+            bellyRgb = floatArrayOf(0.20f, 0.22f, 0.26f), metallic = 0.18f, emissive = 0.12f, patternType = 14,
+        ),
+        SnakeSkin(
+            id = "peacock_royal", name = "Peacock Royal", category = "Animals", costCoins = 360,
+            primaryRgb = floatArrayOf(0.32f, 0.14f, 0.96f), secondaryRgb = floatArrayOf(0.08f, 0.92f, 0.44f),
+            bellyRgb = floatArrayOf(0.98f, 0.84f, 0.18f), metallic = 0.62f, emissive = 0.34f, patternType = 15,
+        ),
+        SnakeSkin(
+            id = "forest_bear", name = "Forest Bear", category = "Animals", costCoins = 220,
+            primaryRgb = floatArrayOf(0.42f, 0.29f, 0.21f), secondaryRgb = floatArrayOf(0.60f, 0.44f, 0.31f),
+            bellyRgb = floatArrayOf(0.84f, 0.72f, 0.56f), metallic = 0.10f, emissive = 0.08f, patternType = 16,
+        ),
+        SnakeSkin(
+            id = "mecha_striker", name = "Mecha Striker", category = "Mecha", costCoins = 460,
+            primaryRgb = floatArrayOf(0.86f, 0.90f, 0.96f), secondaryRgb = floatArrayOf(0.94f, 0.18f, 0.20f),
+            bellyRgb = floatArrayOf(0.10f, 0.56f, 0.98f), metallic = 0.90f, emissive = 0.36f, patternType = 17,
+        ),
+        SnakeSkin(
+            id = "chill_sloth", name = "Chill Sloth", category = "Animals", costCoins = 200,
+            primaryRgb = floatArrayOf(0.68f, 0.54f, 0.42f), secondaryRgb = floatArrayOf(0.34f, 0.24f, 0.18f),
+            bellyRgb = floatArrayOf(0.88f, 0.80f, 0.68f), metallic = 0.08f, emissive = 0.06f, patternType = 18,
+        ),
+        SnakeSkin(
+            id = "steam_express", name = "Steam Express", category = "Vehicles", costCoins = 420,
+            primaryRgb = floatArrayOf(0.14f, 0.34f, 0.78f), secondaryRgb = floatArrayOf(0.88f, 0.18f, 0.16f),
+            bellyRgb = floatArrayOf(0.98f, 0.76f, 0.20f), metallic = 0.86f, emissive = 0.28f, patternType = 19,
+        ),
+        SnakeSkin(
+            id = "cloud_unicorn", name = "Cloud Unicorn", category = "Fantasy", costCoins = 380,
+            primaryRgb = floatArrayOf(0.96f, 0.90f, 1.00f), secondaryRgb = floatArrayOf(0.96f, 0.28f, 0.76f),
+            bellyRgb = floatArrayOf(1.00f, 0.84f, 0.38f), metallic = 0.36f, emissive = 0.32f, patternType = 20,
+        ),
+        SnakeSkin(
+            id = "midnight_cat", name = "Midnight Cat", category = "Animals", costCoins = 280,
+            primaryRgb = floatArrayOf(0.14f, 0.13f, 0.18f), secondaryRgb = floatArrayOf(0.84f, 0.24f, 0.74f),
+            bellyRgb = floatArrayOf(0.96f, 0.26f, 0.26f), metallic = 0.32f, emissive = 0.22f, patternType = 21,
+        ),
+        SnakeSkin(
+            id = "white_tiger", name = "White Tiger", category = "Animals", costCoins = 340,
+            primaryRgb = floatArrayOf(0.94f, 0.95f, 0.97f), secondaryRgb = floatArrayOf(0.12f, 0.14f, 0.18f),
+            bellyRgb = floatArrayOf(0.46f, 0.80f, 0.96f), metallic = 0.24f, emissive = 0.12f, patternType = 22,
         ),
         SnakeSkin(
             id = "zamo", name = "Zamo", category = "Ultimate Legendary", costCoins = 900,

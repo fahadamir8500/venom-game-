@@ -209,10 +209,14 @@ class FinalUpdateVerificationTest {
         sim.step(0.016f)
 
         val hud = sim.buildHudSnapshot()
-        assertFalse("Boss should be defeated", hud.bossAlive)
+        assertFalse("Defeated original boss must stay eliminated", boss.alive)
+        assertFalse("Defeated original boss must lose Boss title", boss.isBoss)
+        assertTrue("Killer must receive Boss title", player.isBoss)
+        assertTrue("Transferred Boss should be alive", hud.bossAlive)
         assertEquals(player.uid, hud.bossSlayerUid)
         assertEquals(expectedBossShortName, hud.bossDefeatedName)
-        assertEquals("$expectedBossShortName BOSS DEFEATED!", hud.killFeedText)
+        assertEquals("Slayer Defeated the BOSS!", hud.bossDefeatedBannerText)
+        assertTrue(hud.bossDefeatedLabelActive)
     }
 
     @Test

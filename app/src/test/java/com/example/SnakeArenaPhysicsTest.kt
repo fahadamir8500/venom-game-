@@ -461,7 +461,7 @@ class SnakeArenaPhysicsTest {
     @Test
     fun `cosmetic catalog preserves 14 standard skins plus 3 ultimate legendary skins`() {
         val skins = com.example.model.CosmeticCatalog.skins
-        assertEquals(17, skins.size)
+        assertEquals(27, skins.size)
         assertEquals(skins.size, skins.map { it.id }.toSet().size)
         assertEquals("emerald_viper", skins.first().id)
 
@@ -533,9 +533,12 @@ class SnakeArenaPhysicsTest {
         assertEquals(startCoins + 15, player.coinsCollected)
 
         val hudAfter = sim.buildHudSnapshot()
-        assertFalse(hudAfter.bossAlive)
+        assertFalse("Original boss must lose Boss title", boss.isBoss)
+        assertTrue("Killer must inherit Boss title", player.isBoss)
+        assertTrue("New Boss must be alive", hudAfter.bossAlive)
+        assertEquals(1, sim.snakes.count { it.isBoss })
 
-        // Advance simulation and verify Boss does NOT respawn
+        // Advance simulation and verify original Boss does NOT respawn
         repeat(20) { sim.step(0.05f) }
         assertFalse("Defeated Boss must never respawn in the same match", boss.alive)
     }

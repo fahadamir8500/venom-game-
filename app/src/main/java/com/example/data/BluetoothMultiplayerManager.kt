@@ -71,6 +71,12 @@ data class BtLootDropEvent(
     val eventId: Long = 0L,
 )
 
+data class BtBossTransferEvent(
+    val newBossUid: String,
+    val defeatedBossName: String,
+    val killerName: String,
+)
+
 data class BluetoothLobbyState(
     val active: Boolean = false,
     val isHost: Boolean = false,
@@ -136,6 +142,8 @@ interface BluetoothController {
     fun drainRespawnEvents(): List<BtRespawnEvent>
     fun sendLootDrop(x: Float, z: Float, coinCount: Int, eventId: Long = 0L) {}
     fun drainLootDropEvents(): List<BtLootDropEvent> = emptyList()
+    fun sendBossTransfer(newBossUid: String, defeatedBossName: String, killerName: String) {}
+    fun drainBossTransferEvents(): List<BtBossTransferEvent> = emptyList()
     fun hostFinishMatch(winnerUid: String?, winnerName: String?)
     fun resetToWaitingIfHost()
     fun localSessionUid(): String
@@ -205,6 +213,8 @@ class BluetoothMultiplayerManager(
     private val respawnQueue = ArrayDeque<BtRespawnEvent>()
     private val lootLock = Any()
     private val lootQueue = ArrayDeque<BtLootDropEvent>()
+    private val bossLock = Any()
+    private val bossQueue = ArrayDeque<BtBossTransferEvent>()
     private var localProfileSnapshot: UserProfile? = null
     private var localUid: String = "local_player"
 
@@ -838,6 +848,20 @@ class BluetoothMultiplayerManager(
                     if (lootQueue.size < 48) lootQueue.addLast(BtLootDropEvent(lx, lz, count, eventId))
                 }
             }
+            "BOSS" -> {
+                val newBossUid = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return
+                val defeatedName = parts.getOrNull(2).orEmpty().ifBlank { "BOSS" }
+                val killerName = parts.getOrNull(3).orEmpty().ifBlank { "Player" }
+                synchronized(bossLock) {
+                    if (bossQueue.size < 16) bossQueue.addLast(BtBossTransferEvent(newBossUid, defeatedName, killerName))
+                }
+                if (_lobbyState.value.isHost) {
+                    val relay = "BOSS|${clean(newBossUid)}|${clean(defeatedName)}|${clean(killerName)}"
+                    hostPeers.values.forEach { target ->
+                        if (target.key != peer.key) enqueueControl(target, relay)
+                    }
+                }
+            }
             "PKP" -> {
                 val payload = parts.getOrNull(1).orEmpty()
                 val pickups = if (payload.isBlank()) {
@@ -1123,6 +1147,26 @@ class BluetoothMultiplayerManager(
         drained
     }
 
+    override fun sendBossTransfer(newBossUid: String, defeatedBossName: String, killerName: String) {
+        val state = _lobbyState.value
+        if (!state.active || state.status != "playing" || newBossUid.isBlank()) return
+        val pkt = "BOSS|${clean(newBossUid)}|${clean(defeatedBossName)}|${clean(killerName)}"
+        if (state.isHost) {
+            hostPeers.values.forEach { peer -> enqueueControl(peer, pkt) }
+        } else {
+            clientPeer?.let { peer -> enqueueControl(peer, pkt) }
+        }
+    }
+
+    override fun drainBossTransferEvents(): List<BtBossTransferEvent> = synchronized(bossLock) {
+        if (bossQueue.isEmpty()) return emptyList()
+        val drained = ArrayList<BtBossTransferEvent>(bossQueue.size)
+        while (bossQueue.isNotEmpty()) {
+            drained.add(bossQueue.removeFirst())
+        }
+        drained
+    }
+
     override fun hostFinishMatch(winnerUid: String?, winnerName: String?) {
         val state = _lobbyState.value
         if (!state.active || !state.isHost) return
@@ -1138,6 +1182,7 @@ class BluetoothMultiplayerManager(
         synchronized(guestClaimLock) { guestClaimQueue.clear() }
         synchronized(respawnLock) { respawnQueue.clear() }
         synchronized(lootLock) { lootQueue.clear() }
+        synchronized(bossLock) { bossQueue.clear() }
         lastRemoteSeq.clear()
         localStateSeq = 0L
         for ((uid, p) in playerMap) {

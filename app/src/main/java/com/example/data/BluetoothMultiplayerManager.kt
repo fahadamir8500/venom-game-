@@ -69,6 +69,8 @@ data class BtLootDropEvent(
     val z: Float,
     val coinCount: Int,
     val eventId: Long = 0L,
+    val spinePoints: FloatArray = FloatArray(0),
+    val lootSizeScale: Float = 1.0f,
 )
 
 data class BtBossTransferEvent(
@@ -140,7 +142,7 @@ interface BluetoothController {
         mass: Float,
     )
     fun drainRespawnEvents(): List<BtRespawnEvent>
-    fun sendLootDrop(x: Float, z: Float, coinCount: Int, eventId: Long = 0L) {}
+    fun sendLootDrop(x: Float, z: Float, coinCount: Int, eventId: Long = 0L, spinePoints: FloatArray = FloatArray(0), lootSizeScale: Float = 1.0f) {}
     fun drainLootDropEvents(): List<BtLootDropEvent> = emptyList()
     fun sendBossTransfer(newBossUid: String, defeatedBossName: String, killerName: String) {}
     fun drainBossTransferEvents(): List<BtBossTransferEvent> = emptyList()
@@ -837,15 +839,35 @@ class BluetoothMultiplayerManager(
                 _lobbyState.value = _lobbyState.value.copy(syncedBots = bots)
             }
             "LOOT" -> {
-                // Support both LOOT|eventId|x|z|count and legacy LOOT|x|z|count
+                // Support LOOT|eventId|x|z|count|x0,z0,x1,z1,... plus legacy LOOT|eventId|x|z|count and LOOT|x|z|count
                 val hasEventId = parts.size >= 5
                 val eventId = if (hasEventId) parts.getOrNull(1)?.toLongOrNull() ?: 0L else 0L
                 val offset = if (hasEventId) 2 else 1
                 val lx = parts.getOrNull(offset)?.toFloatOrNull() ?: return
                 val lz = parts.getOrNull(offset + 1)?.toFloatOrNull() ?: return
                 val count = parts.getOrNull(offset + 2)?.toIntOrNull()?.coerceIn(1, 26) ?: return
+                val rawSpine = if (parts.size >= 6) parts[5] else ""
+                val spineFloats = if (rawSpine.isNotBlank()) {
+                    val tokens = rawSpine.split(',')
+                    val usable = (tokens.size / 2) * 2
+                    if (usable >= 4) {
+                        val arr = FloatArray(usable.coerceAtMost(40))
+                        var valid = true
+                        for (i in arr.indices) {
+                            val v = tokens[i].toFloatOrNull()
+                            if (v == null || !v.isFinite()) {
+                                valid = false
+                                break
+                            }
+                            arr[i] = v
+                        }
+                        if (valid) arr else FloatArray(0)
+                    } else FloatArray(0)
+                } else FloatArray(0)
+                val rawScale = if (parts.size >= 7) parts[6].toFloatOrNull() else null
+                val lootScale = rawScale?.takeIf { it.isFinite() }?.coerceIn(0.72f, 1.85f) ?: 1.0f
                 synchronized(lootLock) {
-                    if (lootQueue.size < 48) lootQueue.addLast(BtLootDropEvent(lx, lz, count, eventId))
+                    if (lootQueue.size < 48) lootQueue.addLast(BtLootDropEvent(lx, lz, count, eventId, spineFloats, lootScale))
                 }
             }
             "BOSS" -> {
@@ -1125,15 +1147,34 @@ class BluetoothMultiplayerManager(
         drained
     }
 
-    override fun sendLootDrop(x: Float, z: Float, coinCount: Int, eventId: Long) {
+    override fun sendLootDrop(
+        x: Float,
+        z: Float,
+        coinCount: Int,
+        eventId: Long,
+        spinePoints: FloatArray,
+        lootSizeScale: Float,
+    ) {
         val state = _lobbyState.value
         if (!state.active || !state.isHost || state.status != "playing" || hostPeers.isEmpty()) return
-        val pkt = buildString(56) {
+        val maxFloats = spinePoints.size.coerceAtMost(40)
+        val usableFloats = (maxFloats / 2) * 2
+        val safeScale = lootSizeScale.coerceIn(0.72f, 1.85f)
+        val pkt = buildString(64 + usableFloats * 6) {
             append("LOOT|")
             append(eventId).append('|')
             appendFixed1(x.toDouble()).append('|')
             appendFixed1(z.toDouble()).append('|')
             append(coinCount.coerceIn(1, 26))
+            append('|')
+            if (usableFloats >= 4) {
+                for (i in 0 until usableFloats) {
+                    if (i > 0) append(',')
+                    appendFixed1(spinePoints[i].toDouble())
+                }
+            }
+            append('|')
+            appendFixed2(safeScale.toDouble())
         }
         hostPeers.values.forEach { peer -> enqueueControl(peer, pkt) }
     }

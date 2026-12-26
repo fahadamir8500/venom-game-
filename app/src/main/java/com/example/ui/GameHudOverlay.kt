@@ -85,6 +85,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -92,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -229,50 +231,96 @@ fun GameplayScreen(
         // 3D Game World
         ArenaGLView(renderer = renderer, modifier = Modifier.fillMaxSize())
 
-        // Floating screen-space BOSS tag hovering over live Boss (shows BOSS DEFEATED briefly right after title transfer)
+        // Compact screen-space BOSS tag centered cleanly above live Boss crown
         if ((hud.bossAlive || (hud.bossDefeatedLabelActive && hud.bossSlayerAlive)) && hud.bossOnScreen && hud.matchResult == null && !isPaused) {
             val isDefeatedBanner = !hud.bossAlive || (hud.bossDefeatedLabelActive && hud.bossBadgeIsSlayer)
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val px = (hud.bossScreenNormX.coerceIn(0.08f, 0.92f) * constraints.maxWidth)
-                val py = (hud.bossScreenNormY.coerceIn(0.14f, 0.86f) * constraints.maxHeight)
+                val px = (hud.bossScreenNormX.coerceIn(0.06f, 0.94f) * constraints.maxWidth)
+                val py = (hud.bossScreenNormY.coerceIn(0.08f, 0.88f) * constraints.maxHeight)
                 val density = LocalDensity.current
-                val badgeOffsetX = remember(density, isDefeatedBanner) { with(density) { if (isDefeatedBanner) 60.dp.toPx() else 30.dp.toPx() } }
-                val badgeOffsetY = remember(density) { with(density) { 18.dp.toPx() } }
+                val marginPx = remember(density) { with(density) { 6.dp.roundToPx() } }
+                val verticalGapPx = remember(density) { with(density) { 2.dp.roundToPx() } }
+                val fallbackW = remember(density, isDefeatedBanner) {
+                    with(density) { if (isDefeatedBanner) 96.dp.roundToPx() else 46.dp.roundToPx() }
+                }
+                val fallbackH = remember(density) { with(density) { 16.dp.roundToPx() } }
+                var badgeSize by remember(isDefeatedBanner) { mutableStateOf(IntSize.Zero) }
+                val badgeW = if (badgeSize.width > 0) badgeSize.width else fallbackW
+                val badgeH = if (badgeSize.height > 0) badgeSize.height else fallbackH
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isDefeatedBanner) Color(0xE60B241E) else Color(0xE6280812),
-                    border = BorderStroke(1.2.dp, if (isDefeatedBanner) Color(0xFF00E5A3) else Color(0xFFFF2E4C)),
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (isDefeatedBanner) Color(0xCC0A221C) else Color(0xC8240710),
+                    border = BorderStroke(0.8.dp, if (isDefeatedBanner) Color(0xFF00E5A3) else Color(0xFFFF3A52)),
                     modifier = Modifier
+                        .onSizeChanged { badgeSize = it }
                         .offset {
                             IntOffset(
-                                x = (px - badgeOffsetX).roundToInt().coerceIn(8, (constraints.maxWidth - if (isDefeatedBanner) 172 else 120).coerceAtLeast(8)),
-                                y = (py - badgeOffsetY).roundToInt().coerceIn(8, (constraints.maxHeight - 48).coerceAtLeast(8)),
+                                x = (px - badgeW * 0.5f).roundToInt()
+                                    .coerceIn(marginPx, (constraints.maxWidth - badgeW - marginPx).coerceAtLeast(marginPx)),
+                                y = (py - badgeH - verticalGapPx).roundToInt()
+                                    .coerceIn(marginPx, (constraints.maxHeight - badgeH - marginPx).coerceAtLeast(marginPx)),
                             )
                         }
                         .testTag("boss_floating_label"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 1.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         BossCrownIcon(
                             tint = Color(0xFFFFD54F),
                             jewelColor = if (isDefeatedBanner) Color(0xFF00E5A3) else Color(0xFFFF3A52),
-                            modifier = Modifier.size(13.dp),
+                            modifier = Modifier.size(10.dp),
                         )
                         Text(
                             text = if (isDefeatedBanner) "BOSS DEFEATED" else "BOSS",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
+                                fontSize = 8.5.sp,
+                                lineHeight = 9.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.8.sp,
+                                letterSpacing = 0.5.sp,
                             ),
                             color = if (isDefeatedBanner) Color(0xFF6EF5C8) else Color(0xFFFFD54F),
                             maxLines = 1,
                         )
                     }
                 }
+            }
+        }
+
+        // Crisp floating +XX score popup near the player head (matches Snake Lite reference)
+        val popupText = hud.scorePopupText
+        if (popupText != null && hud.scorePopupAlpha > 0.01f && hud.matchResult == null && !isPaused) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val px = (hud.scorePopupScreenNormX.coerceIn(0.10f, 0.90f) * constraints.maxWidth)
+                val riseProgress = (1f - hud.scorePopupAlpha).coerceIn(0f, 1f)
+                val py = (hud.scorePopupScreenNormY.coerceIn(0.12f, 0.84f) * constraints.maxHeight) - riseProgress * 34f
+                val density = LocalDensity.current
+                val halfW = remember(density) { with(density) { 28.dp.toPx() } }
+                val baseOffY = remember(density) { with(density) { 22.dp.toPx() } }
+                Text(
+                    text = popupText,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            color = Color(0xCC000000),
+                            offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+                            blurRadius = 6f,
+                        ),
+                    ),
+                    color = Color(0xFFFFEA70).copy(alpha = hud.scorePopupAlpha.coerceIn(0f, 1f)),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (px - halfW).roundToInt().coerceIn(8, (constraints.maxWidth - 72).coerceAtLeast(8)),
+                                y = (py - baseOffY).roundToInt().coerceIn(8, (constraints.maxHeight - 36).coerceAtLeast(8)),
+                            )
+                        }
+                        .testTag("floating_score_popup"),
+                )
             }
         }
 
@@ -336,12 +384,12 @@ fun GameplayScreen(
                 KillFeedBanner(if (showStandardKillFeed) hud.killFeedText else null)
             }
 
-            // SIDE-SCREEN NOTIFICATION: Attractive Boss Defeat toast with exact killer name
+            // COMPACT TOP-CENTER NOTIFICATION: Semi-transparent Boss Defeat banner clear of gameplay & HUD corners
             BossDefeatedToast(
                 message = if (!isPaused && hud.matchResult == null) hud.bossDefeatedBannerText else null,
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 6.dp),
+                    .align(Alignment.TopCenter)
+                    .padding(top = 4.dp),
             )
 
             // Controls Layer (when alive & unpaused) OR Spectator Deck (when eliminated in Battle Royale)
@@ -1023,53 +1071,55 @@ private fun BossDefeatedToast(
 ) {
     AnimatedVisibility(
         visible = !message.isNullOrBlank(),
-        enter = slideInHorizontally(animationSpec = tween(280)) { it / 2 + 40 } + fadeIn(tween(220)),
-        exit = slideOutHorizontally(animationSpec = tween(260)) { it / 2 + 40 } + fadeOut(tween(220)),
+        enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.94f, animationSpec = tween(220)),
+        exit = fadeOut(animationSpec = tween(260)),
         modifier = modifier,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 240.dp).testTag("boss_defeated_toast"),
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xEB1B0E14),
-            border = BorderStroke(1.5.dp, Color(0xFFFFC845)),
+            modifier = Modifier
+                .widthIn(max = 228.dp)
+                .testTag("boss_defeated_toast"),
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0x780B1220),
+            border = BorderStroke(0.9.dp, Color(0x99FFC845)),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(18.dp)
                         .clip(CircleShape)
-                        .background(Color(0x33FFC845)),
+                        .background(Color(0x2EFFC845)),
                     contentAlignment = Alignment.Center,
                 ) {
                     BossCrownIcon(
                         tint = Color(0xFFFFD54F),
                         jewelColor = Color(0xFFFF3A52),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(11.dp),
                     )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                     Text(
-                        text = "BOSS DEFEATED",
+                        text = "BOSS DEFEATED!",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.sp,
+                            fontSize = 8.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.sp,
+                            letterSpacing = 0.8.sp,
                         ),
                         color = Color(0xFF6EF5C8),
                         maxLines = 1,
                     )
                     Text(
                         text = message.orEmpty(),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
                         ),
-                        color = Color(0xFFFFE082),
-                        maxLines = 2,
+                        color = Color(0xFFFFE599),
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1528,3 +1578,5 @@ private fun BoostPadButton(
         }
     }
 }
+
+

@@ -63,7 +63,6 @@ class SnakeEntity(
     var growPulse: Float = 0f
     var bankAngleDeg: Float = 0f
     var boostDropAccum: Float = 0f
-    var boostParticleAccum: Float = 0f
     var aiDecisionTimer: Float = 0f
 
     // Player & Boss active skill state (normal AI snakes NEVER populate or activate these)
@@ -148,7 +147,6 @@ class SnakeEntity(
         growPulse = 0f
         bankAngleDeg = 0f
         boostDropAccum = 0f
-        boostParticleAccum = 0f
         heldSkill = null
         activeSkillId = ""
         activeSkillTimer = 0f
@@ -226,7 +224,6 @@ class SnakeEntity(
         growPulse = 0.6f
         bankAngleDeg = 0f
         boostDropAccum = 0f
-        boostParticleAccum = 0f
         remoteTargetX = x
         remoteTargetZ = z
         remoteTargetAngle = initialAngle
@@ -270,7 +267,7 @@ class SnakeEntity(
         while (segments.size < count) segments.add(SegmentPos())
         while (segments.size > count) segments.removeAt(segments.size - 1)
 
-        val baseR = bodyRadius * (1f + growPulse * 0.10f)
+        val baseR = bodyRadius * (1f + growPulse * 0.04f)
         val spacing = baseR * 0.76f
 
         var minX = Float.MAX_VALUE
@@ -348,6 +345,8 @@ class FoodEntity(
     var eatenBySnakeId: Int = -1,
     var eatProgress: Float = 0f,
     var customRgb: FloatArray? = null,
+    var isDeathLoot: Boolean = false,
+    var sizeScale: Float = 1.0f,
 )
 
 class SkillPickupEntity(
@@ -431,6 +430,8 @@ data class LootDropEvent(
     val z: Float,
     val coinCount: Int,
     val eventId: Long = 0L,
+    val spinePoints: FloatArray = FloatArray(0),
+    val lootSizeScale: Float = 1.0f,
 )
 
 data class BossTransferEvent(
@@ -494,6 +495,10 @@ data class ArenaHudSnapshot(
     val lastPickupClaimToken: String = "",
     val playerSkills: List<SkillHudSlot> = emptyList(),
     val isEndlessMode: Boolean = false,
+    val scorePopupText: String? = null,
+    val scorePopupScreenNormX: Float = 0.5f,
+    val scorePopupScreenNormY: Float = 0.42f,
+    val scorePopupAlpha: Float = 0f,
 )
 
 interface GameSoundCallbacks {
@@ -592,6 +597,13 @@ class ArenaSimulation(
     private var bossDefeatedBannerTimer: Float = 0f
     private var bossDefeatedBannerText: String? = null
     @Volatile var nearestBossDist: Float = Float.MAX_VALUE
+    @Volatile var scorePopupWorldX: Float = 0f
+    @Volatile var scorePopupWorldZ: Float = 0f
+    @Volatile var scorePopupScreenNormX: Float = 0.5f
+    @Volatile var scorePopupScreenNormY: Float = 0.42f
+    @Volatile var scorePopupOnScreen: Boolean = false
+    private var scorePopupTimer: Float = 0f
+    private var scorePopupAccum: Int = 0
 
     private val isTrueEndless: Boolean
         get() = gameMode == GameMode.ENDLESS ||
@@ -672,7 +684,15 @@ class ArenaSimulation(
         return true
     }
 
-    private fun obtainFood(type: FoodType, x: Float, z: Float, customRgb: FloatArray? = null): FoodEntity {
+    private fun obtainFood(
+        type: FoodType,
+        x: Float,
+        z: Float,
+        customRgb: FloatArray? = null,
+        isDeathLoot: Boolean = false,
+        sizeScale: Float = 1.0f,
+    ): FoodEntity {
+        val clampedScale = sizeScale.coerceIn(MIN_DEATH_LOOT_SCALE, MAX_DEATH_LOOT_SCALE)
         val f = if (foodPool.isEmpty()) {
             FoodEntity(
                 id = nextFoodId++,
@@ -683,6 +703,8 @@ class ArenaSimulation(
                 eatenBySnakeId = -1,
                 eatProgress = 0f,
                 customRgb = customRgb,
+                isDeathLoot = isDeathLoot,
+                sizeScale = clampedScale,
             )
         } else {
             foodPool.removeLast().also {
@@ -694,6 +716,8 @@ class ArenaSimulation(
                 it.eatenBySnakeId = -1
                 it.eatProgress = 0f
                 it.customRgb = customRgb
+                it.isDeathLoot = isDeathLoot
+                it.sizeScale = clampedScale
             }
         }
         return f
@@ -799,6 +823,9 @@ class ArenaSimulation(
         bossDefeatedBannerTimer = 0f
         bossDefeatedBannerText = null
         nearestBossDist = Float.MAX_VALUE
+        scorePopupTimer = 0f
+        scorePopupAccum = 0
+        scorePopupOnScreen = false
         timeSec = 0f
         matchElapsedSec = 0f
         fixedAccumSec = 0f
@@ -1547,6 +1574,12 @@ class ArenaSimulation(
                     bossDefeatedLabelActive = false
                 }
             }
+            if (scorePopupTimer > 0f) {
+                scorePopupTimer = (scorePopupTimer - dt).coerceAtLeast(0f)
+                if (scorePopupTimer == 0f) {
+                    scorePopupAccum = 0
+                }
+            }
         }
 
         val waveBoost = if (gameMode == GameMode.ENDLESS) (matchElapsedSec / 90f).coerceAtMost(0.45f) else 0f
@@ -1557,7 +1590,7 @@ class ArenaSimulation(
             val snake = snakes[sIdx]
             if (!snake.alive) continue
             if (snake.invulnTimer > 0f) snake.invulnTimer = (snake.invulnTimer - dt).coerceAtLeast(0f)
-            if (snake.growPulse > 0f) snake.growPulse = (snake.growPulse - dt * 3.5f).coerceAtLeast(0f)
+            if (snake.growPulse > 0f) snake.growPulse = (snake.growPulse - dt * 8.5f).coerceAtLeast(0f)
 
             if ((snake.isPlayer || snake.isBoss) && !snake.isRemoteMultiplayer) {
                 for (c in snake.skillCooldowns.indices) {
@@ -1601,13 +1634,6 @@ class ArenaSimulation(
                 snake.angle = Math3D.lerpAngle(snake.angle, snake.remoteTargetAngle, angAlpha)
                 snake.recordHeadPosition()
                 snake.rebuildSegments(timeSec)
-                if (snake.boosting) {
-                    snake.boostParticleAccum += dt
-                    if (snake.boostParticleAccum >= 0.045f) {
-                        snake.boostParticleAccum = 0f
-                        emitBoostParticles(snake)
-                    }
-                }
                 continue
             }
 
@@ -1676,7 +1702,16 @@ class ArenaSimulation(
                     snake.activeSkillPower.coerceIn(1.02f, 1.30f)
                 else -> 1f
             }
-            val targetSpeed = (if (actuallyBoosting) 12.6f else 6.8f) * speedScale * skillSpeedMult
+            // Balanced Snake Lite–style speed progression: gradual growth + modest kill bonus, strictly capped (zero stacking)
+            val massSpeedBonus = ((snake.mass - 5f) * 0.018f).coerceIn(0f, 1.35f)
+            val killSpeedBonus = (snake.kills * 0.14f).coerceIn(0f, 0.85f)
+            val progressionBonus = (massSpeedBonus + killSpeedBonus).coerceIn(0f, 2.0f)
+            val baseTargetSpeed = if (actuallyBoosting) {
+                (12.6f + progressionBonus * 0.55f).coerceAtMost(14.0f)
+            } else {
+                (6.8f + progressionBonus).coerceAtMost(8.8f)
+            }
+            val targetSpeed = baseTargetSpeed * speedScale * skillSpeedMult
             val speedAlpha = 1f - kotlin.math.exp(-10.5f * dt)
             snake.speed = Math3D.lerp(snake.speed, targetSpeed, speedAlpha)
 
@@ -1686,11 +1721,6 @@ class ArenaSimulation(
                 if (snake.boostEnergy <= 0.5f) {
                     snake.boostLockedOut = true
                     snake.boosting = false
-                }
-                snake.boostParticleAccum += dt
-                if (snake.boostParticleAccum >= 0.032f) {
-                    snake.boostParticleAccum = 0f
-                    emitBoostParticles(snake)
                 }
             } else {
                 // Smooth stamina recharge when cruising
@@ -1790,22 +1820,31 @@ class ArenaSimulation(
                 val dx = food.x - snake.headX
                 val dz = food.z - snake.headZ
                 val distSq = dx * dx + dz * dz
-                val pickupR = snake.bodyRadius + food.type.radius + 0.78f
+                val effectiveFoodR = food.type.radius * food.sizeScale
+                val pickupR = snake.bodyRadius + effectiveFoodR + 0.78f
                 if (distSq <= pickupR * pickupR) {
                     // Mark & remove IMMEDIATELY in O(1) so collected items vanish cleanly and can NEVER double-collect
                     food.eatenBySnakeId = snake.id
                     val recycled = removeFoodSwapPop(i)
                     if (foodPool.size < 400) foodPool.addLast(recycled)
-                    snake.mass = (snake.mass + food.type.massGain).coerceAtMost(210f)
+                    val rewardScale = if (food.isDeathLoot) {
+                        (0.82f + food.sizeScale * 0.30f).coerceIn(0.92f, 1.40f)
+                    } else {
+                        1.0f
+                    }
+                    val gainedPoints = kotlin.math.round(food.type.points * rewardScale).toInt().coerceAtLeast(food.type.points.coerceAtMost(10))
+                    val gainedMass = food.type.massGain * rewardScale
+                    snake.mass = (snake.mass + gainedMass).coerceAtMost(210f)
                     snake.boostEnergy = (snake.boostEnergy + if (food.type.isRare) 18f else 8f).coerceAtMost(100f)
-                    snake.score += food.type.points
-                    snake.growPulse = 1f
+                    snake.score += gainedPoints
+                    snake.growPulse = 0.85f
                     if (food.type.coinReward > 0) {
                         snake.coinsCollected += food.type.coinReward
                     }
                     emitFoodParticles(food)
                     if (snake.isPlayer) {
                         maxPlayerLength = max(maxPlayerLength, snake.displayLength)
+                        triggerScorePopup(snake, gainedPoints)
                         if (food.type == FoodType.GOLD_COIN) {
                             soundCallbacks?.onCoinPickup()
                         } else {
@@ -2015,11 +2054,22 @@ class ArenaSimulation(
         }
     }
 
-    private fun evictOneNonCoinIfFull() {
+    private fun triggerScorePopup(snake: SnakeEntity, deltaPoints: Int) {
+        if (isShowcaseMode || deltaPoints <= 0) return
+        scorePopupAccum = if (scorePopupTimer > 0f) scorePopupAccum + deltaPoints else deltaPoints
+        scorePopupTimer = SCORE_POPUP_DURATION_SEC
+        scorePopupWorldX = snake.headX
+        scorePopupWorldZ = snake.headZ
+    }
+
+    private fun evictOneNonLootIfFull() {
         if (foods.size < 370) return
-        var idx = foods.indexOfFirst { !it.type.isRare && it.type != FoodType.GOLD_COIN && it.type != FoodType.SNAKE_DROP }
+        var idx = foods.indexOfFirst { !it.isDeathLoot && !it.type.isRare }
         if (idx < 0) {
-            idx = foods.indexOfFirst { it.type == FoodType.SNAKE_DROP }
+            idx = foods.indexOfFirst { !it.isDeathLoot }
+        }
+        if (idx < 0) {
+            idx = foods.indexOfFirst { it.type != FoodType.GOLD_COIN }
         }
         if (idx >= 0) {
             val evicted = removeFoodSwapPop(idx)
@@ -2053,39 +2103,138 @@ class ArenaSimulation(
     }
 
     /**
-     * Spawns score-based GOLD_COIN loot in a clear circular formation around the death site.
-     * Uses 1 concentric ring for <= 10 coins and 2 concentric rings for > 10 coins.
-     * Never silently drops to zero — evicts regular fruit/orbs first if the arena food list is full.
+     * Samples evenly spaced (x, z) points directly along a dead snake's actual body segments.
+     * Falls back to a short straight trailing spine behind the head if fewer than 2 segments exist.
+     * NEVER produces a circular pattern.
      */
-    private fun spawnScoreBasedCoins(centerX: Float, centerZ: Float, coinCount: Int) {
-        val safeCount = coinCount.coerceIn(1, 26)
-        val innerCount = if (safeCount <= 10) safeCount else 8
-        val outerCount = (safeCount - innerCount).coerceAtLeast(0)
-        val innerRadius = if (safeCount == 1) 0f else (1.9f + innerCount * 0.14f).coerceIn(2.0f, 3.3f)
-        val outerRadius = innerRadius + 1.95f
-
-        for (c in 0 until safeCount) {
-            evictOneNonCoinIfFull()
-            val ringIndex: Int
-            val ringTotal: Int
-            val ringRadius: Float
-            val phaseOffset: Float
-            if (c < innerCount) {
-                ringIndex = c
-                ringTotal = innerCount
-                ringRadius = innerRadius
-                phaseOffset = 0f
-            } else {
-                ringIndex = c - innerCount
-                ringTotal = outerCount
-                ringRadius = outerRadius
-                phaseOffset = PI.toFloat() / max(1, outerCount)
+    private fun sampleSnakeSpinePoints(
+        segments: List<SegmentPos>,
+        headX: Float,
+        headZ: Float,
+        fallbackAngle: Float,
+        targetCount: Int,
+    ): FloatArray {
+        val count = targetCount.coerceIn(2, 22)
+        val out = FloatArray(count * 2)
+        if (segments.size >= 2) {
+            val lastSegIdx = segments.lastIndex
+            for (i in 0 until count) {
+                val t = if (count <= 1) 0f else i.toFloat() / (count - 1).toFloat()
+                val fIdx = t * lastSegIdx
+                val i0 = fIdx.toInt().coerceIn(0, lastSegIdx)
+                val i1 = (i0 + 1).coerceIn(0, lastSegIdx)
+                val frac = fIdx - i0
+                val sx = Math3D.lerp(segments[i0].x, segments[i1].x, frac)
+                val sz = Math3D.lerp(segments[i0].z, segments[i1].z, frac)
+                val (cx, cz) = clampLootCoordinate(sx, sz)
+                out[i * 2] = cx
+                out[i * 2 + 1] = cz
             }
-            val a = (ringIndex.toFloat() / max(1, ringTotal)) * Math3D.TWO_PI + phaseOffset
-            val rawX = centerX + cos(a) * ringRadius
-            val rawZ = centerZ + sin(a) * ringRadius
-            val (px, pz) = clampLootCoordinate(rawX, rawZ)
-            foods.add(obtainFood(FoodType.GOLD_COIN, px, pz, customRgb = null))
+        } else {
+            val backX = -cos(fallbackAngle)
+            val backZ = -sin(fallbackAngle)
+            val stepDist = 1.05f
+            for (i in 0 until count) {
+                val rawX = headX + backX * i * stepDist
+                val rawZ = headZ + backZ * i * stepDist
+                val (cx, cz) = clampLootCoordinate(rawX, rawZ)
+                out[i * 2] = cx
+                out[i * 2 + 1] = cz
+            }
+        }
+        return out
+    }
+
+    /**
+     * Spawns death loot strictly along the dead snake's actual spine formation (preserving curves,
+     * direction, and shape) with dynamic size scaling proportional to the dead snake's actual
+     * length, mass, body radius, and Boss status. Enforces clean spacing so oversized loot never
+     * piles onto a single point while remaining easy to collect.
+     */
+    private fun spawnSnakeShapedLoot(
+        spinePoints: FloatArray,
+        coinCount: Int,
+        isBoss: Boolean,
+        customRgb: FloatArray?,
+        lootSizeScale: Float = 1.0f,
+    ) {
+        val pointCount = spinePoints.size / 2
+        if (pointCount <= 0) return
+        val baseScale = lootSizeScale.coerceIn(MIN_DEATH_LOOT_SCALE, MAX_DEATH_LOOT_SCALE)
+        val safeCoins = coinCount.coerceIn(1, 26)
+        val totalLoot = if (isBoss) {
+            max(safeCoins + 10, pointCount).coerceIn(14, 34)
+        } else {
+            max(safeCoins + 6, pointCount).coerceIn(8, 24)
+        }
+        val minSpacing = (0.58f * baseScale).coerceIn(0.42f, 1.18f)
+        val minSpacingSq = minSpacing * minSpacing
+        val lootPalette = DEATH_LOOT_FOODS
+        var coinsRemaining = safeCoins
+        var lastPlacedX = Float.NaN
+        var lastPlacedZ = Float.NaN
+
+        for (idx in 0 until totalLoot) {
+            evictOneNonLootIfFull()
+            val t = if (totalLoot <= 1) 0f else idx.toFloat() / (totalLoot - 1).toFloat()
+            val fIdx = t * (pointCount - 1)
+            val p0 = fIdx.toInt().coerceIn(0, pointCount - 1)
+            val p1 = (p0 + 1).coerceIn(0, pointCount - 1)
+            val frac = fIdx - p0
+            var sx = Math3D.lerp(spinePoints[p0 * 2], spinePoints[p1 * 2], frac)
+            var sz = Math3D.lerp(spinePoints[p0 * 2 + 1], spinePoints[p1 * 2 + 1], frac)
+
+            val nextIdx = (p0 + 1).coerceAtMost(pointCount - 1)
+            val prevIdx = (p0 - 1).coerceAtLeast(0)
+            val tx = spinePoints[nextIdx * 2] - spinePoints[prevIdx * 2]
+            val tz = spinePoints[nextIdx * 2 + 1] - spinePoints[prevIdx * 2 + 1]
+            val tLen = Math3D.dist(tx, tz)
+            if (tLen > 0.001f && idx > 0) {
+                val side = if (idx % 2 == 0) 1f else -1f
+                // Slight proportional lateral stagger keeps larger loot items crisp and uncrowded
+                val wobble = (0.12f * baseScale).coerceAtMost(0.24f) * side
+                sx += -(tz / tLen) * wobble
+                sz += (tx / tLen) * wobble
+            }
+
+            // Gently nudge along spine tangent if a large item crowds the previous placed item
+            if (!lastPlacedX.isNaN() && tLen > 0.001f) {
+                val dxPrev = sx - lastPlacedX
+                val dzPrev = sz - lastPlacedZ
+                if (dxPrev * dxPrev + dzPrev * dzPrev < minSpacingSq * 0.55f) {
+                    val push = minSpacing * 0.55f
+                    sx += (tx / tLen) * push
+                    sz += (tz / tLen) * push
+                }
+            }
+
+            val (px, pz) = clampLootCoordinate(sx, sz)
+            lastPlacedX = px
+            lastPlacedZ = pz
+
+            val itemsLeft = totalLoot - idx
+            val spawnCoin = coinsRemaining > 0 && (coinsRemaining >= itemsLeft || idx % 2 == 0)
+            val type = if (spawnCoin) {
+                coinsRemaining--
+                FoodType.GOLD_COIN
+            } else if (isBoss && idx % 5 == 1) {
+                FoodType.GOLDEN_FRUIT
+            } else {
+                lootPalette[(idx + pointCount) % lootPalette.size]
+            }
+            // Subtle natural size variation (+/- 6%) around the snake's proportional scale
+            val variation = 1f + (((idx % 3) - 1) * 0.06f)
+            val itemScale = (baseScale * variation).coerceIn(MIN_DEATH_LOOT_SCALE, MAX_DEATH_LOOT_SCALE)
+            foods.add(
+                obtainFood(
+                    type = type,
+                    x = px,
+                    z = pz,
+                    customRgb = if (type == FoodType.SNAKE_DROP) customRgb else null,
+                    isDeathLoot = true,
+                    sizeScale = itemScale,
+                )
+            )
         }
     }
 
@@ -2111,10 +2260,36 @@ class ArenaSimulation(
     }
 
     @Synchronized
-    fun spawnRemoteLootDrop(x: Float, z: Float, coinCount: Int, eventId: Long = 0L) {
+    fun spawnRemoteLootDrop(
+        x: Float,
+        z: Float,
+        coinCount: Int,
+        eventId: Long = 0L,
+        spinePoints: FloatArray = FloatArray(0),
+        lootSizeScale: Float = 1.0f,
+    ) {
         if (isShowcaseMode) return
         if (!recordLootEventId(eventId)) return
-        spawnScoreBasedCoins(x, z, coinCount.coerceIn(1, 26))
+        val safeCoins = coinCount.coerceIn(1, 26)
+        val resolvedSpine = if (spinePoints.size >= 4) {
+            spinePoints
+        } else {
+            sampleSnakeSpinePoints(
+                segments = emptyList(),
+                headX = x,
+                headZ = z,
+                fallbackAngle = 0f,
+                targetCount = max(8, safeCoins),
+            )
+        }
+        val resolvedScale = lootSizeScale.coerceIn(MIN_DEATH_LOOT_SCALE, MAX_DEATH_LOOT_SCALE)
+        spawnSnakeShapedLoot(
+            spinePoints = resolvedSpine,
+            coinCount = safeCoins,
+            isBoss = safeCoins >= 12,
+            customRgb = null,
+            lootSizeScale = resolvedScale,
+        )
     }
 
     @Synchronized
@@ -2142,7 +2317,13 @@ class ArenaSimulation(
     private fun enforceSingleBossInvariant(ownerUid: String?) {
         for (i in snakes.indices) {
             val s = snakes[i]
-            s.isBoss = ownerUid != null && s.uid == ownerUid
+            val shouldBeBoss = ownerUid != null && s.uid == ownerUid
+            if (s.isBoss && !shouldBeBoss) {
+                s.activeSkillId = ""
+                s.activeSkillTimer = 0f
+                s.activeSkillPower = 1f
+            }
+            s.isBoss = shouldBeBoss
         }
     }
 
@@ -2159,10 +2340,10 @@ class ArenaSimulation(
         lastDefeatedBossName = defeatedBossName
         val bannerText = "$killerDisplayName Defeated the BOSS!"
         bossDefeatedBannerText = bannerText
-        bossDefeatedBannerTimer = 3.8f
+        bossDefeatedBannerTimer = 3.0f
         bossDefeatedLabelActive = true
         killFeedText = bannerText
-        killFeedTimer = 3.8f
+        killFeedTimer = 3.0f
         if (emitSyncEvent && gameMode == GameMode.BLUETOOTH_MULTIPLAYER && pendingBossEvents.size < 8) {
             pendingBossEvents.addLast(BossTransferEvent(newBoss.uid, defeatedBossName, killerDisplayName))
         }
@@ -2183,6 +2364,9 @@ class ArenaSimulation(
             killer.kills += 1
             val bounty = if (victimWasBoss) 500 else 150
             killer.score += bounty
+            if (killer.isPlayer && !isShowcaseMode) {
+                triggerScorePopup(killer, bounty)
+            }
             if (victimWasBoss && killer.isPlayer) {
                 killer.coinsCollected += 15
             }
@@ -2204,10 +2388,10 @@ class ArenaSimulation(
             victim.isBoss = false
             lastDefeatedBossName = rawBossName
             bossDefeatedBannerText = "$rawBossName BOSS DEFEATED!"
-            bossDefeatedBannerTimer = 3.2f
+            bossDefeatedBannerTimer = 3.0f
             bossDefeatedLabelActive = false
             killFeedText = "$rawBossName BOSS DEFEATED!"
-            killFeedTimer = 3.2f
+            killFeedTimer = 3.0f
         } else if (!isShowcaseMode && !victim.isPlayer && (gameMode.isMultiplayer || gameMode == GameMode.ARENA_BATTLE) && killFeedTimer <= 0.4f) {
             killFeedText = "${victim.name.uppercase()} OUT • $aliveAfter LEFT"
             killFeedTimer = 1.6f
@@ -2215,7 +2399,7 @@ class ArenaSimulation(
 
         val skin = CosmeticCatalog.skinById(victim.skinId)
         val segs = victim.segments
-        // Score-scaled GOLD_COIN drops in a clear circular formation (EVERY valid snake death drops >= 1 coin, exactly once)
+        // Score-scaled death loot distributed along the dead snake's actual body path (NEVER circular)
         val coinCount = if (victimWasBoss) {
             (6 + victim.score / 50).coerceIn(6, 26)
         } else {
@@ -2223,30 +2407,43 @@ class ArenaSimulation(
         }
         val shouldSpawnDeathLoot = !isShowcaseMode && deathLootSpawnedUids.add(victim.uid)
         if (shouldSpawnDeathLoot) {
-            // Always spawn circular coins locally so no death ever produces zero coins on any device
             val isBtGuestRemote = gameMode == GameMode.BLUETOOTH_MULTIPLAYER && !authorityPickupsHost && victim.isRemoteMultiplayer
             if (!isBtGuestRemote) {
-                spawnScoreBasedCoins(victim.headX, victim.headZ, coinCount)
+                val sampleCount = if (victimWasBoss) 20 else minOf(18, max(8, segs.size))
+                val lootScale = computeDeathLootScale(
+                    mass = victim.mass,
+                    displayLength = victim.displayLength,
+                    bodyRadius = victim.bodyRadius,
+                    isBoss = victimWasBoss,
+                )
+                val spinePoints = sampleSnakeSpinePoints(
+                    segments = segs,
+                    headX = victim.headX,
+                    headZ = victim.headZ,
+                    fallbackAngle = victim.angle,
+                    targetCount = sampleCount,
+                )
+                spawnSnakeShapedLoot(
+                    spinePoints = spinePoints,
+                    coinCount = coinCount,
+                    isBoss = victimWasBoss,
+                    customRgb = skin.primaryRgb,
+                    lootSizeScale = lootScale,
+                )
                 if (gameMode == GameMode.BLUETOOTH_MULTIPLAYER && authorityPickupsHost && pendingLootEvents.size < 32) {
                     val eventId = nextLootEventId++
-                    pendingLootEvents.addLast(LootDropEvent(victim.headX, victim.headZ, coinCount, eventId))
+                    pendingLootEvents.addLast(
+                        LootDropEvent(
+                            x = victim.headX,
+                            z = victim.headZ,
+                            coinCount = coinCount,
+                            eventId = eventId,
+                            spinePoints = spinePoints,
+                            lootSizeScale = lootScale,
+                        )
+                    )
                 }
             }
-        }
-        // Drop glowing orbs along victim's body (only if space remains below coin-protected cap)
-        val dropStep = max(1, segs.size / 18)
-        var i = 0
-        while (i < segs.size && foods.size < 340) {
-            val seg = segs[i]
-            foods.add(
-                obtainFood(
-                    type = FoodType.SNAKE_DROP,
-                    x = seg.x + (Random.nextFloat() - 0.5f) * 0.6f,
-                    z = seg.z + (Random.nextFloat() - 0.5f) * 0.6f,
-                    customRgb = skin.primaryRgb,
-                )
-            )
-            i += dropStep
         }
 
         // Death explosion particles
@@ -2489,13 +2686,23 @@ class ArenaSimulation(
             attempts++
             val roll = Random.nextFloat()
             val type = when {
-                roll < (if (isTimeChallenge) 0.08f else 0.035f) -> FoodType.GOLDEN_FRUIT
-                roll < (if (isTimeChallenge) 0.16f else 0.09f) -> FoodType.GOLD_COIN
-                roll < (if (isTimeChallenge) 0.28f else 0.16f) -> FoodType.ENERGY_ORB
-                roll < 0.43f -> FoodType.APPLE
-                roll < 0.57f -> FoodType.BANANA
-                roll < 0.72f -> FoodType.STRAWBERRY
-                roll < 0.86f -> FoodType.ORANGE
+                roll < (if (isTimeChallenge) 0.05f else 0.03f) -> FoodType.GOLDEN_FRUIT
+                roll < (if (isTimeChallenge) 0.10f else 0.06f) -> FoodType.GOLD_COIN
+                roll < (if (isTimeChallenge) 0.15f else 0.10f) -> FoodType.SUSHI
+                roll < (if (isTimeChallenge) 0.20f else 0.14f) -> FoodType.CUPCAKE
+                roll < (if (isTimeChallenge) 0.25f else 0.18f) -> FoodType.ENERGY_ORB
+                roll < 0.31f -> FoodType.BURGER
+                roll < 0.37f -> FoodType.PIZZA
+                roll < 0.43f -> FoodType.DONUT
+                roll < 0.49f -> FoodType.ICE_CREAM
+                roll < 0.55f -> FoodType.WATERMELON
+                roll < 0.61f -> FoodType.FRIES
+                roll < 0.67f -> FoodType.CINNAMON_ROLL
+                roll < 0.73f -> FoodType.DRAGONFRUIT
+                roll < 0.79f -> FoodType.STRAWBERRY
+                roll < 0.85f -> FoodType.ORANGE
+                roll < 0.90f -> FoodType.APPLE
+                roll < 0.95f -> FoodType.BANANA
                 else -> FoodType.GRAPES
             }
             val ang = Random.nextFloat() * Math3D.TWO_PI
@@ -2509,34 +2716,16 @@ class ArenaSimulation(
     }
 
     private fun emitFoodParticles(food: FoodEntity) {
-        val count = if (food.type.isRare) 14 else 7
+        val count = if (food.type.isRare || food.isDeathLoot) 8 else 4
         repeat(count) {
             val a = Random.nextFloat() * Math3D.TWO_PI
-            val spd = 2f + Random.nextFloat() * 5f
+            val spd = 2f + Random.nextFloat() * 4.5f
             spawnParticle(
                 x = food.x, y = 0.6f, z = food.z,
-                vx = cos(a) * spd, vy = 1.8f + Random.nextFloat() * 3.5f, vz = sin(a) * spd,
-                maxLife = 0.45f,
-                size = if (food.type.isRare) 0.18f else 0.13f,
-                r = food.type.primaryRgb[0], g = food.type.primaryRgb[1], b = food.type.primaryRgb[2],
-            )
-        }
-    }
-
-    private fun emitBoostParticles(snake: SnakeEntity) {
-        val tail = snake.segments.lastOrNull() ?: return
-        val trail = CosmeticCatalog.trailById(snake.trailId)
-        repeat(2) {
-            spawnParticle(
-                x = tail.x + (Random.nextFloat() - 0.5f) * 0.5f,
-                y = 0.45f + Random.nextFloat() * 0.3f,
-                z = tail.z + (Random.nextFloat() - 0.5f) * 0.5f,
-                vx = -cos(snake.angle) * 2.5f + (Random.nextFloat() - 0.5f) * 1.5f,
-                vy = 0.6f + Random.nextFloat() * 1.4f,
-                vz = -sin(snake.angle) * 2.5f + (Random.nextFloat() - 0.5f) * 1.5f,
+                vx = cos(a) * spd, vy = 1.6f + Random.nextFloat() * 3.0f, vz = sin(a) * spd,
                 maxLife = 0.38f,
-                size = 0.20f,
-                r = trail.rgb[0], g = trail.rgb[1], b = trail.rgb[2],
+                size = if (food.type.isRare) 0.17f else 0.12f,
+                r = food.type.primaryRgb[0], g = food.type.primaryRgb[1], b = food.type.primaryRgb[2],
             )
         }
     }
@@ -2780,6 +2969,10 @@ class ArenaSimulation(
             lastPickupClaimToken = localPickupClaimToken,
             playerSkills = skillSlots,
             isEndlessMode = isTrueEndless,
+            scorePopupText = if (scorePopupTimer > 0f && scorePopupAccum > 0 && scorePopupOnScreen) "+$scorePopupAccum" else null,
+            scorePopupScreenNormX = scorePopupScreenNormX,
+            scorePopupScreenNormY = scorePopupScreenNormY,
+            scorePopupAlpha = if (scorePopupTimer > 0f) (scorePopupTimer / SCORE_POPUP_DURATION_SEC).coerceIn(0f, 1f) else 0f,
         )
     }
 
@@ -2817,6 +3010,26 @@ class ArenaSimulation(
         const val PICKUP_POOL_SIZE = 6
         const val FIXED_DT = 1f / 60f
         const val MAX_SUBSTEPS_PER_FRAME = 6
+        const val MIN_DEATH_LOOT_SCALE = 0.72f
+        const val MAX_DEATH_LOOT_SCALE = 1.85f
+        private const val SCORE_POPUP_DURATION_SEC = 0.85f
+        val DEATH_LOOT_FOODS: List<FoodType> = listOf(
+            FoodType.BURGER,
+            FoodType.PIZZA,
+            FoodType.DONUT,
+            FoodType.ICE_CREAM,
+            FoodType.WATERMELON,
+            FoodType.SUSHI,
+            FoodType.FRIES,
+            FoodType.CINNAMON_ROLL,
+            FoodType.DRAGONFRUIT,
+            FoodType.CUPCAKE,
+            FoodType.STRAWBERRY,
+            FoodType.ORANGE,
+            FoodType.GRAPES,
+            FoodType.BANANA,
+            FoodType.APPLE,
+        )
         val BOSS_SKILL_ROTATION: List<SkillType> = listOf(
             SkillType.SPEED,
             SkillType.SHIELD,
@@ -2825,5 +3038,25 @@ class ArenaSimulation(
         )
         val BOSS_SKIN_IDS: List<String>
             get() = CosmeticCatalog.legendarySkins.map { it.id }
+
+        /**
+         * Dynamically calculates proportional loot item scale from the dead snake's actual
+         * mass, display length, body radius, and Boss status. Strictly clamped to readable,
+         * non-overlapping bounds ([MIN_DEATH_LOOT_SCALE]..[MAX_DEATH_LOOT_SCALE]).
+         */
+        fun computeDeathLootScale(
+            mass: Float,
+            displayLength: Int,
+            bodyRadius: Float,
+            isBoss: Boolean,
+        ): Float {
+            val massNorm = ((mass - 5f) / 70f).coerceIn(0f, 1f)
+            val lenNorm = ((displayLength - 20f) / 150f).coerceIn(0f, 1f)
+            val radNorm = ((bodyRadius - 0.56f) / 0.80f).coerceIn(0f, 1f)
+            val combined = massNorm * 0.45f + lenNorm * 0.30f + radNorm * 0.25f
+            val bossBonus = if (isBoss) 0.28f else 0f
+            return (MIN_DEATH_LOOT_SCALE + combined * 0.98f + bossBonus)
+                .coerceIn(MIN_DEATH_LOOT_SCALE, MAX_DEATH_LOOT_SCALE)
+        }
     }
 }

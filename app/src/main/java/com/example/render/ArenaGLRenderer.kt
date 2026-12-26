@@ -119,7 +119,6 @@ class ArenaGLRenderer(
     private var cullRadiusSq = 3600f
 
     private var viewportAspect = 1f
-    private var boostZoomOffset = 0f
     @Volatile private var snapCameraNextFrame = true
     private var camX = 0f
     private var camY = 38f
@@ -289,7 +288,6 @@ class ArenaGLRenderer(
             val targetX = camTargetOut[0]
             val targetZ = camTargetOut[1]
             val targetMass = camTargetOut[2]
-            val isBoosting = camTargetOut[3] > 0.5f
             val targetAngle = camTargetOut[4]
 
             val aspectFactor = if (viewportAspect < 1f) (1f / viewportAspect).coerceIn(1f, 1.28f) else 1f
@@ -306,7 +304,6 @@ class ArenaGLRenderer(
                 val desiredCamY = 25.5f * aspectFactor
                 if (snapCameraNextFrame) {
                     snapCameraNextFrame = false
-                    boostZoomOffset = 0f
                     lookX = desiredLookX
                     lookZ = desiredLookZ
                     camX = lookX + cos(orbitAng) * orbitR
@@ -323,16 +320,13 @@ class ArenaGLRenderer(
                 }
                 cullRadiusSq = 58f * 58f
             } else {
-                val boostAlpha = 1f - exp(-5.8f * dt)
-                boostZoomOffset = Math3D.lerp(boostZoomOffset, if (isBoosting) 4.6f else 0f, boostAlpha)
                 val baseZoom = (33f + targetMass * 0.22f).coerceIn(33f, 54f)
-                val zoom = (baseZoom + boostZoomOffset) * aspectFactor
-                val leadDist = if (isBoosting) 2.2f else 1.15f
+                val zoom = baseZoom * aspectFactor
+                val leadDist = 1.15f
                 val framedTargetX = targetX + cos(targetAngle) * leadDist
                 val framedTargetZ = targetZ + sin(targetAngle) * leadDist
                 if (snapCameraNextFrame) {
                     snapCameraNextFrame = false
-                    boostZoomOffset = 0f
                     val snapZoom = baseZoom * aspectFactor
                     lookX = targetX
                     lookZ = targetZ
@@ -371,6 +365,7 @@ class ArenaGLRenderer(
             drawFloor(theme, activeRingRadius, curTimeSec)
 
             updateBossScreenProjection()
+            projectScorePopup()
             if (activeQuality.shadowsEnabled) {
                 drawShadows(activeQuality)
             }
@@ -395,9 +390,9 @@ class ArenaGLRenderer(
             val s = simulation.snakes[i]
             if (s.isBoss && s.alive && s.segments.isNotEmpty()) {
                 val head = s.segments[0]
-                val hr = head.radius * 1.18f
+                val hr = head.radius * 1.18f * (1f + s.growPulse * 0.04f)
                 targetHeadX = head.x
-                targetHeadY = hr * 0.78f + hr * 2.55f
+                targetHeadY = hr * 0.78f + hr * 2.08f
                 targetHeadZ = head.z
                 foundTarget = true
                 isSlayer = simulation.bossDefeatedLabelActive && s.uid == simulation.bossSlayerUid
@@ -411,9 +406,9 @@ class ArenaGLRenderer(
                     val s = simulation.snakes[i]
                     if (s.uid == slayerUid && s.alive && s.segments.isNotEmpty()) {
                         val head = s.segments[0]
-                        val hr = head.radius * 1.18f
+                        val hr = head.radius * 1.18f * (1f + s.growPulse * 0.04f)
                         targetHeadX = head.x
-                        targetHeadY = hr * 0.78f + hr * 2.45f
+                        targetHeadY = hr * 0.78f + hr * 2.08f
                         targetHeadZ = head.z
                         foundTarget = true
                         isSlayer = true
@@ -444,6 +439,28 @@ class ArenaGLRenderer(
         simulation.bossScreenNormY = (1f - ndcY) * 0.5f
         simulation.bossOnScreen = ndcX in -0.95f..0.95f && ndcY in -0.92f..0.92f
         simulation.bossBadgeIsSlayer = isSlayer
+    }
+
+    private fun projectScorePopup() {
+        if (simulation.isShowcaseMode) {
+            simulation.scorePopupOnScreen = false
+            return
+        }
+        bossWorldPos[0] = simulation.scorePopupWorldX
+        bossWorldPos[1] = 2.0f
+        bossWorldPos[2] = simulation.scorePopupWorldZ
+        bossWorldPos[3] = 1f
+        Matrix.multiplyMV(bossClipPos, 0, vpMatrix, 0, bossWorldPos, 0)
+        val w = bossClipPos[3]
+        if (w <= 0.1f) {
+            simulation.scorePopupOnScreen = false
+            return
+        }
+        val ndcX = bossClipPos[0] / w
+        val ndcY = bossClipPos[1] / w
+        simulation.scorePopupScreenNormX = (ndcX + 1f) * 0.5f
+        simulation.scorePopupScreenNormY = (1f - ndcY) * 0.5f
+        simulation.scorePopupOnScreen = ndcX in -0.95f..0.95f && ndcY in -0.92f..0.92f
     }
 
     private fun isVisible(x: Float, z: Float, extraRadius: Float = 2f): Boolean {
@@ -746,7 +763,7 @@ class ArenaGLRenderer(
         GLES20.glUniform1f(sAlphaLoc, 0.28f)
         for (food in simulation.foods) {
             if (!isVisible(food.x, food.z, 1.5f)) continue
-            val s = food.type.radius * 1.15f
+            val s = food.type.radius * food.sizeScale * 1.15f
             Math3D.setModelMatrix(modelMatrix, food.x + 0.12f, 0.025f, food.z + 0.12f, sx = s, sy = 1f, sz = s)
             Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(sMvpLoc, 1, false, mvpMatrix, 0)
@@ -770,65 +787,376 @@ class ArenaGLRenderer(
     }
 
     private fun drawFoods(timeSec: Float) {
-        for (food in simulation.foods) {
+        // Warm golden additive glow halo underneath dead-snake loot trail items (matches Snake Lite reference)
+        var hasDeathLoot = false
+        for (i in simulation.foods.indices) {
+            if (simulation.foods[i].isDeathLoot) {
+                hasDeathLoot = true
+                break
+            }
+        }
+        if (hasDeathLoot && cylinderMesh != null) {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+            GLES20.glDepthMask(false)
+            setMeshMaterial(
+                primary = LOOT_GLOW_GOLD_RGB,
+                secondary = LOOT_GLOW_AMBER_RGB,
+                belly = LOOT_GLOW_GOLD_RGB,
+                metallic = 0.0f,
+                emissive = 1.0f,
+                patternType = -1,
+                alpha = 0.34f,
+            )
+            val glowMesh = cylinderMesh!!
+            for (i in simulation.foods.indices) {
+                val food = simulation.foods[i]
+                if (!food.isDeathLoot || !isVisible(food.x, food.z, 2.8f)) continue
+                val pulse = 0.94f + 0.12f * sin(timeSec * 4.2f + food.bobPhase)
+                val hr = food.type.radius * food.sizeScale * 2.15f * pulse
+                drawMeshTransformOnly(
+                    mesh = glowMesh,
+                    tx = food.x, ty = 0.045f, tz = food.z,
+                    sx = hr, sy = 0.03f, sz = hr,
+                )
+            }
+            GLES20.glDepthMask(true)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+
+        for (i in simulation.foods.indices) {
+            val food = simulation.foods[i]
             if (!isVisible(food.x, food.z, 2.2f)) continue
-            val r = food.type.radius
-            val bob = sin(timeSec * 3.2f + food.bobPhase) * 0.14f
-            val y = r + 0.28f + bob
-            val spinDeg = (timeSec * 92f + food.bobPhase * 57f) % 360f
+            val r = food.type.radius * food.sizeScale * (if (food.isDeathLoot) 1.04f else 1.0f)
+            val bob = sin(timeSec * 3.0f + food.bobPhase) * (if (food.isDeathLoot) 0.10f else 0.13f)
+            val y = r + 0.24f + bob
+            val spinDeg = (timeSec * 82f + food.bobPhase * 57f) % 360f
+            val spinRad = Math.toRadians(spinDeg.toDouble()).toFloat()
+            val cYaw = cos(spinRad)
+            val sYaw = sin(spinRad)
             val col1 = food.customRgb ?: food.type.primaryRgb
             val col2 = food.type.secondaryRgb
 
             when (food.type) {
                 FoodType.APPLE -> {
-                    drawMeshPart(sphereMesh, food.x, y, food.z, rotYDeg = spinDeg, sx = r * 1.04f, sy = r * 0.94f, sz = r * 1.04f,
-                        primary = col1, secondary = col1, belly = col1, metallic = 0.42f, emissive = 0.16f)
-                    drawMeshPart(cylinderMesh, food.x, y + r * 0.94f, food.z, sx = r * 0.13f, sy = r * 0.46f, sz = r * 0.13f,
-                        primary = STEM_BROWN, secondary = col2, belly = col2, metallic = 0.12f, emissive = 0.02f)
-                    drawMeshPart(sphereMesh, food.x + r * 0.26f, y + r * 0.94f, food.z, rotYDeg = 22f,
-                        sx = r * 0.30f, sy = r * 0.10f, sz = r * 0.16f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.18f, emissive = 0.12f)
-                    drawMeshPart(sphereMesh, food.x - r * 0.18f, y + r * 0.88f, food.z + r * 0.12f, rotYDeg = -34f,
-                        sx = r * 0.20f, sy = r * 0.08f, sz = r * 0.12f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.16f, emissive = 0.10f)
+                    // Crisp glossy Honeycrisp apple with twin plump lobes, curved stem & bright emerald leaf
+                    drawMeshPart(sphereMesh, food.x - r * 0.16f * cYaw, y, food.z + r * 0.16f * sYaw, rotYDeg = spinDeg,
+                        sx = r * 0.96f, sy = r * 1.00f, sz = r * 1.02f,
+                        primary = col1, secondary = APPLE_BLUSH_RGB, belly = APPLE_GLOSS_RGB, metallic = 0.62f, emissive = 0.22f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.16f * cYaw, y, food.z - r * 0.16f * sYaw, rotYDeg = spinDeg,
+                        sx = r * 0.96f, sy = r * 1.00f, sz = r * 1.02f,
+                        primary = col1, secondary = APPLE_BLUSH_RGB, belly = APPLE_GLOSS_RGB, metallic = 0.62f, emissive = 0.22f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.94f, food.z, rotZDeg = -10f,
+                        sx = r * 0.12f, sy = r * 0.46f, sz = r * 0.12f,
+                        primary = STEM_BROWN, secondary = STEM_BROWN, belly = col2, metallic = 0.14f, emissive = 0.04f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.34f * cYaw, y + r * 0.95f, food.z - r * 0.34f * sYaw,
+                        rotYDeg = spinDeg + 20f, rotZDeg = -22f,
+                        sx = r * 0.40f, sy = r * 0.11f, sz = r * 0.22f,
+                        primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.24f, emissive = 0.22f)
                 }
                 FoodType.BANANA -> {
-                    drawMeshPart(bananaMesh, food.x, y + 0.06f, food.z, rotYDeg = spinDeg, sx = r * 1.22f, sy = r * 1.22f, sz = r * 1.22f,
-                        primary = col1, secondary = col2, belly = col1, metallic = 0.30f, emissive = 0.18f)
-                    drawMeshPart(torusMesh, food.x, 0.06f, food.z, sx = r * 0.95f, sy = 0.06f, sz = r * 0.95f,
-                        primary = col1, secondary = col2, belly = col1, metallic = 0.25f, emissive = 0.24f)
+                    // Plump golden banana with dark chocolate tip caps & glossy curve
+                    drawMeshPart(bananaMesh, food.x, y + 0.06f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.32f, sy = r * 1.32f, sz = r * 1.32f,
+                        primary = col1, secondary = col2, belly = EYE_CATCHLIGHT_RGB, metallic = 0.46f, emissive = 0.26f)
+                    drawMeshPart(cylinderMesh, food.x + r * 0.56f * cYaw, y + r * 0.30f, food.z - r * 0.56f * sYaw,
+                        rotYDeg = spinDeg, rotZDeg = -34f,
+                        sx = r * 0.14f, sy = r * 0.28f, sz = r * 0.14f,
+                        primary = STEM_BROWN, secondary = ROLL_DARK_RGB, belly = STEM_BROWN, metallic = 0.16f, emissive = 0.04f)
+                    drawMeshPart(sphereMesh, food.x - r * 0.54f * cYaw, y + r * 0.16f, food.z + r * 0.54f * sYaw,
+                        sx = r * 0.13f, sy = r * 0.13f, sz = r * 0.13f,
+                        primary = ROLL_DARK_RGB, secondary = STEM_BROWN, belly = ROLL_DARK_RGB, metallic = 0.14f, emissive = 0.04f)
                 }
                 FoodType.STRAWBERRY -> {
-                    drawMeshPart(coneMesh, food.x, y, food.z, rotYDeg = spinDeg, rotXDeg = 180f, sx = r * 0.90f, sy = r * 1.38f, sz = r * 0.90f,
-                        primary = col1, secondary = col1, belly = col1, metallic = 0.32f, emissive = 0.18f)
-                    drawMeshPart(sphereMesh, food.x, y + r * 0.64f, food.z, sx = r * 0.56f, sy = r * 0.16f, sz = r * 0.56f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.16f, emissive = 0.14f)
-                    drawMeshPart(cylinderMesh, food.x, y + r * 0.86f, food.z, sx = r * 0.11f, sy = r * 0.28f, sz = r * 0.11f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.1f, emissive = 0.08f)
+                    // Glossy heart-shaped ruby berry with leafy crown & golden seed sparkles
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.10f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.02f, sy = r * 1.04f, sz = r * 1.02f,
+                        primary = col1, secondary = STRAWBERRY_TIP_RGB, belly = col1, metallic = 0.54f, emissive = 0.24f)
+                    drawMeshPart(coneMesh, food.x, y - r * 0.34f, food.z, rotYDeg = spinDeg, rotXDeg = 180f,
+                        sx = r * 0.78f, sy = r * 0.90f, sz = r * 0.78f,
+                        primary = col1, secondary = STRAWBERRY_TIP_RGB, belly = col1, metallic = 0.48f, emissive = 0.20f)
+                    for (si in 0..3) {
+                        val sa = spinRad + si * 1.5708f
+                        drawMeshPart(sphereMesh,
+                            food.x + cos(sa) * r * 0.72f, y + r * 0.06f, food.z + sin(sa) * r * 0.72f,
+                            sx = r * 0.11f, sy = r * 0.13f, sz = r * 0.11f,
+                            primary = LOOT_GLOW_GOLD_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = LOOT_GLOW_GOLD_RGB,
+                            metallic = 0.40f, emissive = 0.32f)
+                    }
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.78f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.74f, sy = r * 0.22f, sz = r * 0.74f,
+                        primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.22f, emissive = 0.22f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 1.02f, food.z,
+                        sx = r * 0.12f, sy = r * 0.30f, sz = r * 0.12f,
+                        primary = col2, secondary = STEM_BROWN, belly = col2, metallic = 0.16f, emissive = 0.16f)
                 }
                 FoodType.ORANGE -> {
-                    drawMeshPart(sphereMesh, food.x, y, food.z, rotYDeg = spinDeg, sx = r * 1.04f, sy = r * 0.98f, sz = r * 1.04f,
-                        primary = col1, secondary = col1, belly = col1, metallic = 0.28f, emissive = 0.18f)
-                    drawMeshPart(sphereMesh, food.x + r * 0.20f, y + r * 0.94f, food.z, rotYDeg = 20f,
-                        sx = r * 0.26f, sy = r * 0.11f, sz = r * 0.16f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.14f, emissive = 0.10f)
+                    // Glossy mandarin citrus with sunny highlight ring & twin bright leaves
+                    drawMeshPart(sphereMesh, food.x, y, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.14f, sy = r * 0.98f, sz = r * 1.14f,
+                        primary = col1, secondary = MANDARIN_GLOW_RGB, belly = LOOT_GLOW_GOLD_RGB, metallic = 0.50f, emissive = 0.26f)
+                    drawMeshPart(torusMesh, food.x, y + r * 0.78f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.24f, sy = r * 0.08f, sz = r * 0.24f,
+                        primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.18f, emissive = 0.14f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.28f * cYaw, y + r * 0.96f, food.z - r * 0.28f * sYaw,
+                        rotYDeg = spinDeg + 18f, rotZDeg = -18f,
+                        sx = r * 0.36f, sy = r * 0.11f, sz = r * 0.20f,
+                        primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.22f, emissive = 0.22f)
+                    drawMeshPart(sphereMesh, food.x - r * 0.24f * cYaw, y + r * 0.94f, food.z + r * 0.24f * sYaw,
+                        rotYDeg = spinDeg - 22f, rotZDeg = 22f,
+                        sx = r * 0.28f, sy = r * 0.10f, sz = r * 0.17f,
+                        primary = LEAF_LIME_RGB, secondary = col2, belly = LEAF_LIME_RGB, metallic = 0.22f, emissive = 0.22f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.98f, food.z,
+                        sx = r * 0.10f, sy = r * 0.26f, sz = r * 0.10f,
+                        primary = STEM_BROWN, secondary = col2, belly = STEM_BROWN, metallic = 0.12f, emissive = 0.04f)
                 }
                 FoodType.GRAPES -> {
+                    // Fuller royal-purple grape cluster (6 plump berries + green vine & leaf)
                     for (idx in 0..2) {
+                        val ox = GRAPE_OFFSETS[idx] * r * 1.1f
+                        val oz = (idx - 1) * 0.20f * r
                         drawMeshPart(
                             sphereMesh,
-                            food.x + GRAPE_OFFSETS[idx] * r,
-                            y + (if (idx == 2) 0.24f else -0.06f) * r,
-                            food.z + (idx - 1) * 0.22f * r,
-                            sx = r * 0.58f, sy = r * 0.58f, sz = r * 0.58f,
-                            primary = col1, secondary = col1, belly = col1, metallic = 0.44f, emissive = 0.18f,
+                            food.x + ox * cYaw - oz * sYaw,
+                            y - 0.10f * r,
+                            food.z + ox * sYaw + oz * cYaw,
+                            sx = r * 0.54f, sy = r * 0.54f, sz = r * 0.54f,
+                            primary = col1, secondary = GRAPE_SHINE_RGB, belly = col1, metallic = 0.58f, emissive = 0.24f,
                         )
                     }
-                    drawMeshPart(sphereMesh, food.x, y + 0.34f * r, food.z - 0.18f * r,
-                        sx = r * 0.50f, sy = r * 0.50f, sz = r * 0.50f,
-                        primary = col1, secondary = col2, belly = col1, metallic = 0.46f, emissive = 0.22f)
-                    drawMeshPart(cylinderMesh, food.x, y + r * 0.78f, food.z, sx = r * 0.12f, sy = r * 0.38f, sz = r * 0.12f,
-                        primary = col2, secondary = col2, belly = col2, metallic = 0.14f, emissive = 0.08f)
+                    for (idx in 0..1) {
+                        val ox = (if (idx == 0) -0.34f else 0.34f) * r
+                        drawMeshPart(
+                            sphereMesh,
+                            food.x + ox * cYaw, y + 0.32f * r, food.z + ox * sYaw,
+                            sx = r * 0.52f, sy = r * 0.52f, sz = r * 0.52f,
+                            primary = GRAPE_SHINE_RGB, secondary = col1, belly = EYE_CATCHLIGHT_RGB, metallic = 0.62f, emissive = 0.26f,
+                        )
+                    }
+                    drawMeshPart(sphereMesh, food.x, y - 0.44f * r, food.z,
+                        sx = r * 0.46f, sy = r * 0.46f, sz = r * 0.46f,
+                        primary = col1, secondary = GRAPE_SHINE_RGB, belly = col1, metallic = 0.58f, emissive = 0.24f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.82f, food.z,
+                        sx = r * 0.11f, sy = r * 0.40f, sz = r * 0.11f,
+                        primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.18f, emissive = 0.14f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.26f * cYaw, y + r * 0.90f, food.z - r * 0.26f * sYaw,
+                        rotYDeg = spinDeg, rotZDeg = -20f,
+                        sx = r * 0.34f, sy = r * 0.10f, sz = r * 0.19f,
+                        primary = LEAF_LIME_RGB, secondary = col2, belly = col2, metallic = 0.20f, emissive = 0.18f)
+                }
+                FoodType.FRIES -> {
+                    // Tilted crimson carton with golden band & 6 staggered crispy golden fries
+                    drawMeshPart(cylinderMesh, food.x, y - r * 0.18f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.86f, sy = r * 0.96f, sz = r * 0.58f,
+                        primary = col2, secondary = FRIES_TRIM_RGB, belly = col2, metallic = 0.32f, emissive = 0.28f)
+                    drawMeshPart(torusMesh, food.x, y - r * 0.16f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.66f, sy = r * 0.18f, sz = r * 0.48f,
+                        primary = FRIES_TRIM_RGB, secondary = col1, belly = EYE_CATCHLIGHT_RGB, metallic = 0.42f, emissive = 0.32f)
+                    for (fi in -2..2) {
+                        val lat = fi * r * 0.21f
+                        val hBoost = (2 - kotlin.math.abs(fi)) * r * 0.14f
+                        drawMeshPart(
+                            mesh = cylinderMesh,
+                            tx = food.x + lat * cYaw,
+                            ty = y + r * 0.54f + hBoost,
+                            tz = food.z - lat * sYaw,
+                            rotYDeg = spinDeg,
+                            rotZDeg = fi * -10f,
+                            sx = r * 0.15f, sy = r * 0.78f + hBoost, sz = r * 0.15f,
+                            primary = col1, secondary = LOOT_GLOW_GOLD_RGB, belly = EYE_CATCHLIGHT_RGB,
+                            metallic = 0.30f, emissive = 0.36f,
+                        )
+                    }
+                    drawMeshPart(cylinderMesh, food.x + r * 0.08f * cYaw, y + r * 0.68f, food.z + r * 0.16f * sYaw,
+                        rotYDeg = spinDeg, rotXDeg = 12f,
+                        sx = r * 0.15f, sy = r * 0.82f, sz = r * 0.15f,
+                        primary = FRIES_TRIM_RGB, secondary = col1, belly = EYE_CATCHLIGHT_RGB,
+                        metallic = 0.30f, emissive = 0.36f)
+                }
+                FoodType.CINNAMON_ROLL -> {
+                    // Chunky glazed bakery swirl bun with rich cinnamon spiral & thick cream icing
+                    drawMeshPart(cylinderMesh, food.x, y - r * 0.08f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.12f, sy = r * 0.66f, sz = r * 1.12f,
+                        primary = col1, secondary = ROLL_DARK_RGB, belly = col1, metallic = 0.26f, emissive = 0.22f)
+                    drawMeshPart(torusMesh, food.x, y + r * 0.26f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.80f, sy = r * 0.36f, sz = r * 0.80f,
+                        primary = ROLL_DARK_RGB, secondary = col1, belly = col2, metallic = 0.36f, emissive = 0.24f)
+                    drawMeshPart(torusMesh, food.x, y + r * 0.34f, food.z, rotYDeg = spinDeg + 35f,
+                        sx = r * 0.50f, sy = r * 0.28f, sz = r * 0.50f,
+                        primary = col2, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.54f, emissive = 0.30f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.40f, food.z,
+                        sx = r * 0.34f, sy = r * 0.22f, sz = r * 0.34f,
+                        primary = col2, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.56f, emissive = 0.32f)
+                }
+                FoodType.DRAGONFRUIT -> {
+                    // Vivid tropical dragonfruit with fanned lime scale tips & glossy magenta shell
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.06f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.96f, sy = r * 1.22f, sz = r * 0.96f,
+                        primary = col1, secondary = DRAGON_CORE_RGB, belly = col1, metallic = 0.52f, emissive = 0.30f)
+                    drawMeshPart(coneMesh, food.x, y + r * 0.98f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.48f, sy = r * 0.62f, sz = r * 0.48f,
+                        primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.22f, emissive = 0.24f)
+                    for (side in EYE_SIDES) {
+                        drawMeshPart(coneMesh,
+                            food.x + side * r * 0.36f * cYaw, y + r * 0.80f, food.z - side * r * 0.36f * sYaw,
+                            rotYDeg = spinDeg, rotZDeg = side * -44f,
+                            sx = r * 0.22f, sy = r * 0.48f, sz = r * 0.22f,
+                            primary = LEAF_LIME_RGB, secondary = col2, belly = col2, metallic = 0.22f, emissive = 0.24f)
+                        drawMeshPart(coneMesh,
+                            food.x + side * r * 0.72f * cYaw, y + r * 0.22f, food.z - side * r * 0.72f * sYaw,
+                            rotYDeg = spinDeg, rotZDeg = side * -72f,
+                            sx = r * 0.18f, sy = r * 0.36f, sz = r * 0.18f,
+                            primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.22f, emissive = 0.22f)
+                    }
+                }
+                FoodType.CUPCAKE -> {
+                    // Fluted cocoa base + triple-tier glossy frosting swirl + sprinkles + cherry topper
+                    drawMeshPart(cylinderMesh, food.x, y - r * 0.24f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.92f, sy = r * 0.58f, sz = r * 0.92f,
+                        primary = col2, secondary = STEM_BROWN, belly = col2, metallic = 0.22f, emissive = 0.14f)
+                    drawMeshPart(torusMesh, food.x, y + r * 0.16f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.76f, sy = r * 0.32f, sz = r * 0.76f,
+                        primary = DONUT_PINK_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = DONUT_PINK_RGB, metallic = 0.44f, emissive = 0.30f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.42f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.72f, sy = r * 0.54f, sz = r * 0.72f,
+                        primary = col1, secondary = EYE_CATCHLIGHT_RGB, belly = col1, metallic = 0.48f, emissive = 0.32f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.80f, food.z,
+                        sx = r * 0.32f, sy = r * 0.30f, sz = r * 0.32f,
+                        primary = APPLE_GLOSS_RGB, secondary = CUPCAKE_TOP_RGB, belly = WATERMELON_RED_RGB,
+                        metallic = 0.62f, emissive = 0.38f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.22f * cYaw, y + r * 0.90f, food.z - r * 0.22f * sYaw,
+                        rotYDeg = spinDeg + 25f,
+                        sx = r * 0.20f, sy = r * 0.09f, sz = r * 0.12f,
+                        primary = SKILL_HEAL_RGB, secondary = LEAF_LIME_RGB, belly = SKILL_HEAL_RGB,
+                        metallic = 0.22f, emissive = 0.24f)
+                }
+                FoodType.BURGER -> {
+                    // Stacked deluxe burger: bottom bun, patty, cheddar slice, crisp lettuce, tomato, sesame top bun
+                    drawMeshPart(cylinderMesh, food.x, y - r * 0.36f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.04f, sy = r * 0.28f, sz = r * 1.04f,
+                        primary = col1, secondary = BUN_TOAST_RGB, belly = col1, metallic = 0.18f, emissive = 0.18f)
+                    drawMeshPart(cylinderMesh, food.x, y - r * 0.10f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.08f, sy = r * 0.28f, sz = r * 1.08f,
+                        primary = col2, secondary = ROLL_DARK_RGB, belly = col2, metallic = 0.20f, emissive = 0.12f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.10f, food.z, rotYDeg = spinDeg + 18f,
+                        sx = r * 1.12f, sy = r * 0.12f, sz = r * 1.12f,
+                        primary = CHEESE_GOLD_RGB, secondary = LOOT_GLOW_GOLD_RGB, belly = CHEESE_GOLD_RGB, metallic = 0.34f, emissive = 0.28f)
+                    drawMeshPart(torusMesh, food.x, y + r * 0.22f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.88f, sy = r * 0.20f, sz = r * 0.88f,
+                        primary = LEAF_LIME_RGB, secondary = SKILL_HEAL_RGB, belly = LEAF_LIME_RGB, metallic = 0.22f, emissive = 0.24f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.32f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.96f, sy = r * 0.12f, sz = r * 0.96f,
+                        primary = WATERMELON_RED_RGB, secondary = APPLE_GLOSS_RGB, belly = WATERMELON_RED_RGB, metallic = 0.36f, emissive = 0.24f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.44f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.06f, sy = r * 0.56f, sz = r * 1.06f,
+                        primary = col1, secondary = BUN_TOAST_RGB, belly = LOOT_GLOW_GOLD_RGB, metallic = 0.26f, emissive = 0.22f)
+                    for (si in 0..3) {
+                        val sa = spinRad + si * 1.5708f + 0.4f
+                        drawMeshPart(sphereMesh,
+                            food.x + cos(sa) * r * 0.52f, y + r * 0.84f, food.z + sin(sa) * r * 0.52f,
+                            sx = r * 0.12f, sy = r * 0.08f, sz = r * 0.10f,
+                            primary = EYE_CATCHLIGHT_RGB, secondary = col1, belly = EYE_CATCHLIGHT_RGB,
+                            metallic = 0.18f, emissive = 0.28f)
+                    }
+                }
+                FoodType.DONUT -> {
+                    // Glossy frosted ring donut with bright strawberry glaze & rainbow sprinkles
+                    drawMeshPart(torusMesh, food.x, y + r * 0.02f, food.z, rotYDeg = spinDeg, rotXDeg = 22f,
+                        sx = r * 0.92f, sy = r * 0.72f, sz = r * 0.92f,
+                        primary = col2, secondary = BUN_TOAST_RGB, belly = col2, metallic = 0.24f, emissive = 0.20f)
+                    drawMeshPart(torusMesh, food.x, y + r * 0.18f, food.z, rotYDeg = spinDeg, rotXDeg = 22f,
+                        sx = r * 0.90f, sy = r * 0.44f, sz = r * 0.90f,
+                        primary = col1, secondary = DONUT_PINK_RGB, belly = EYE_CATCHLIGHT_RGB, metallic = 0.58f, emissive = 0.34f)
+                    for (si in 0..5) {
+                        val sa = spinRad + si * 1.0472f
+                        val spCol = when (si % 3) {
+                            0 -> LOOT_GLOW_GOLD_RGB
+                            1 -> ZAMO_CYAN_RGB
+                            else -> EYE_CATCHLIGHT_RGB
+                        }
+                        drawMeshPart(sphereMesh,
+                            food.x + cos(sa) * r * 0.84f, y + r * 0.38f, food.z + sin(sa) * r * 0.84f,
+                            sx = r * 0.13f, sy = r * 0.09f, sz = r * 0.13f,
+                            primary = spCol, secondary = EYE_CATCHLIGHT_RGB, belly = spCol,
+                            metallic = 0.36f, emissive = 0.42f)
+                    }
+                }
+                FoodType.PIZZA -> {
+                    // Cheesy triangular pizza wedge with golden crust, pepperoni discs & basil leaf
+                    drawMeshPart(coneMesh, food.x, y + r * 0.08f, food.z,
+                        rotYDeg = spinDeg, rotXDeg = 82f,
+                        sx = r * 1.08f, sy = r * 1.65f, sz = r * 0.30f,
+                        primary = col1, secondary = CHEESE_GOLD_RGB, belly = LOOT_GLOW_GOLD_RGB, metallic = 0.28f, emissive = 0.28f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.20f, food.z - r * 0.72f * cYaw,
+                        rotYDeg = spinDeg, rotZDeg = 90f,
+                        sx = r * 0.26f, sy = r * 1.24f, sz = r * 0.26f,
+                        primary = BUN_TOAST_RGB, secondary = col1, belly = BUN_TOAST_RGB, metallic = 0.20f, emissive = 0.18f)
+                    for (pi in 0..2) {
+                        val ox = (pi - 1) * r * 0.34f
+                        val oz = if (pi == 1) 0.14f * r else -0.26f * r
+                        drawMeshPart(cylinderMesh,
+                            food.x + ox * cYaw - oz * sYaw, y + r * 0.22f, food.z + ox * sYaw + oz * cYaw,
+                            rotYDeg = spinDeg,
+                            sx = r * 0.28f, sy = r * 0.10f, sz = r * 0.28f,
+                            primary = col2, secondary = APPLE_GLOSS_RGB, belly = col2, metallic = 0.32f, emissive = 0.24f)
+                    }
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.28f, food.z,
+                        rotYDeg = spinDeg + 15f,
+                        sx = r * 0.24f, sy = r * 0.08f, sz = r * 0.15f,
+                        primary = LEAF_LIME_RGB, secondary = SKILL_HEAL_RGB, belly = LEAF_LIME_RGB, metallic = 0.22f, emissive = 0.26f)
+                }
+                FoodType.WATERMELON -> {
+                    // Juicy watermelon wedge: green rind arc, pale rim, bright coral flesh & glossy seeds
+                    drawMeshPart(coneMesh, food.x, y + r * 0.12f, food.z,
+                        rotYDeg = spinDeg, rotXDeg = 180f,
+                        sx = r * 1.12f, sy = r * 1.10f, sz = r * 0.46f,
+                        primary = col1, secondary = STRAWBERRY_TIP_RGB, belly = col1, metallic = 0.40f, emissive = 0.28f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.56f, food.z,
+                        rotYDeg = spinDeg, rotXDeg = 90f,
+                        sx = r * 1.18f, sy = r * 0.48f, sz = r * 0.22f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = LEAF_LIME_RGB, belly = EYE_CATCHLIGHT_RGB, metallic = 0.20f, emissive = 0.18f)
+                    drawMeshPart(cylinderMesh, food.x, y + r * 0.68f, food.z,
+                        rotYDeg = spinDeg, rotXDeg = 90f,
+                        sx = r * 1.24f, sy = r * 0.50f, sz = r * 0.22f,
+                        primary = col2, secondary = LEAF_LIME_RGB, belly = col2, metallic = 0.34f, emissive = 0.24f)
+                    for (si in -1..1) {
+                        val ox = si * r * 0.34f
+                        drawMeshPart(sphereMesh,
+                            food.x + ox * cYaw, y + r * 0.08f, food.z + ox * sYaw + r * 0.24f,
+                            sx = r * 0.10f, sy = r * 0.14f, sz = r * 0.08f,
+                            primary = NORI_DARK_RGB, secondary = ROLL_DARK_RGB, belly = NORI_DARK_RGB, metallic = 0.50f, emissive = 0.08f)
+                    }
+                }
+                FoodType.SUSHI -> {
+                    // Gourmet salmon nigiri/maki: crisp nori wrap, fluffy rice bed, bright salmon slab & wasabi pearl
+                    drawMeshPart(cylinderMesh, food.x, y - r * 0.08f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.08f, sy = r * 0.58f, sz = r * 0.84f,
+                        primary = col2, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.22f, emissive = 0.26f)
+                    drawMeshPart(cylinderMesh, food.x, y - r * 0.08f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.54f, sy = r * 0.66f, sz = r * 0.90f,
+                        primary = NORI_DARK_RGB, secondary = STEM_BROWN, belly = NORI_DARK_RGB, metallic = 0.30f, emissive = 0.12f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.32f, food.z, rotYDeg = spinDeg,
+                        sx = r * 1.24f, sy = r * 0.34f, sz = r * 0.80f,
+                        primary = col1, secondary = SALMON_GLOSS_RGB, belly = EYE_CATCHLIGHT_RGB, metallic = 0.48f, emissive = 0.32f)
+                    drawMeshPart(sphereMesh, food.x + r * 0.42f * cYaw, y + r * 0.44f, food.z - r * 0.42f * sYaw,
+                        sx = r * 0.22f, sy = r * 0.18f, sz = r * 0.22f,
+                        primary = LEAF_LIME_RGB, secondary = SKILL_HEAL_RGB, belly = LEAF_LIME_RGB, metallic = 0.28f, emissive = 0.28f)
+                }
+                FoodType.ICE_CREAM -> {
+                    // Waffle cone topped with twin mint & strawberry scoops and a shiny cherry
+                    drawMeshPart(coneMesh, food.x, y - r * 0.28f, food.z, rotYDeg = spinDeg, rotXDeg = 180f,
+                        sx = r * 0.66f, sy = r * 1.18f, sz = r * 0.66f,
+                        primary = col2, secondary = BUN_TOAST_RGB, belly = col2, metallic = 0.22f, emissive = 0.18f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.26f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.78f, sy = r * 0.66f, sz = r * 0.78f,
+                        primary = col1, secondary = EYE_CATCHLIGHT_RGB, belly = col1, metallic = 0.40f, emissive = 0.30f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 0.70f, food.z, rotYDeg = spinDeg,
+                        sx = r * 0.62f, sy = r * 0.56f, sz = r * 0.62f,
+                        primary = DONUT_PINK_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = DONUT_PINK_RGB, metallic = 0.44f, emissive = 0.32f)
+                    drawMeshPart(sphereMesh, food.x, y + r * 1.12f, food.z,
+                        sx = r * 0.24f, sy = r * 0.24f, sz = r * 0.24f,
+                        primary = WATERMELON_RED_RGB, secondary = APPLE_GLOSS_RGB, belly = WATERMELON_RED_RGB, metallic = 0.64f, emissive = 0.36f)
                 }
                 FoodType.GOLDEN_FRUIT -> {
                     val pulse = 1f + 0.10f * sin(timeSec * 5f + food.bobPhase)
@@ -841,18 +1169,18 @@ class ArenaGLRenderer(
                         primary = col2, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.94f, emissive = 0.78f)
                 }
                 FoodType.GOLD_COIN -> {
-                    val pulse = 1f + 0.12f * sin(timeSec * 6f + food.bobPhase)
+                    val pulse = 1f + 0.10f * sin(timeSec * 5.5f + food.bobPhase)
                     drawMeshPart(torusMesh, food.x, 0.06f, food.z, sx = r * 1.32f * pulse, sy = 0.07f, sz = r * 1.32f * pulse,
                         primary = col1, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.85f, emissive = 0.65f)
-                    drawMeshPart(cylinderMesh, food.x, y + 0.16f, food.z, rotYDeg = spinDeg * 1.65f, rotXDeg = 90f,
+                    drawMeshPart(cylinderMesh, food.x, y + 0.14f, food.z, rotYDeg = spinDeg * 1.65f, rotXDeg = 90f,
                         sx = r * 1.12f, sy = r * 0.28f, sz = r * 1.12f,
                         primary = col1, secondary = col2, belly = col1, metallic = 0.98f, emissive = 0.48f)
-                    drawMeshPart(torusMesh, food.x, y + 0.16f, food.z, rotYDeg = spinDeg * 1.65f, rotXDeg = 90f,
+                    drawMeshPart(torusMesh, food.x, y + 0.14f, food.z, rotYDeg = spinDeg * 1.65f, rotXDeg = 90f,
                         sx = r * 1.10f, sy = r * 0.20f, sz = r * 1.10f,
                         primary = EYE_CATCHLIGHT_RGB, secondary = col1, belly = col2, metallic = 0.98f, emissive = 0.58f)
                 }
                 FoodType.ENERGY_ORB, FoodType.SNAKE_DROP -> {
-                    val pulse = 1f + 0.14f * sin(timeSec * 6f + food.bobPhase)
+                    val pulse = 1f + 0.12f * sin(timeSec * 5.5f + food.bobPhase)
                     drawMeshPart(sphereMesh, food.x, y, food.z, sx = r * pulse, sy = r * pulse, sz = r * pulse,
                         primary = col1, secondary = EYE_CATCHLIGHT_RGB, belly = col2, metallic = 0.55f, emissive = 0.86f)
                     drawMeshPart(torusMesh, food.x, y, food.z, rotYDeg = spinDeg * 1.2f, rotXDeg = 35f,
@@ -1126,7 +1454,7 @@ class ArenaGLRenderer(
             val eye = CosmeticCatalog.eyeById(snake.eyeId)
             val acc = CosmeticCatalog.accessoryById(snake.accessoryId)
             val isVictoryChamp = snake.isPlayer && simulation.matchEnded && simulation.lastEndResult?.victory == true
-            val boostGlow = if (snake.boosting) 0.38f else if (isVictoryChamp) 0.42f else 0f
+            val boostGlow = if (isVictoryChamp) 0.42f else 0f
             val invulnBlink = if (snake.invulnTimer > 0f && ((timeSec * 12f).toInt() % 2 == 0)) 0.35f else 0f
             val drawBossRedOutline = snake.isBoss
             val drawBtHumanOutline = !drawBossRedOutline && simulation.gameMode == GameMode.BLUETOOTH_MULTIPLAYER && snake.isHumanOpponent
@@ -1142,7 +1470,6 @@ class ArenaGLRenderer(
             val hasActiveSkill = snake.activeSkillId.isNotBlank() && (snake.activeSkillTimer > 0f || snake.isRemoteMultiplayer)
             val isGhost = hasActiveSkill && snake.activeSkillId == "ghost"
             val isFat = hasActiveSkill && snake.activeSkillId == "fat"
-            val isSpeed = hasActiveSkill && snake.activeSkillId == "speed"
             val snakeAlpha = if (isGhost) 0.42f else 1f
             if (linkMesh != null && meshProgram != 0 && segs.isNotEmpty()) {
                 if (isGhost) {
@@ -1154,7 +1481,7 @@ class ArenaGLRenderer(
                     secondary = skin.secondaryRgb,
                     belly = skin.bellyRgb,
                     metallic = skin.metallic,
-                    emissive = skin.emissive + boostGlow + invulnBlink + (if (isGhost || isSpeed) 0.34f else 0f),
+                    emissive = skin.emissive + boostGlow + invulnBlink + (if (isGhost) 0.34f else 0f),
                     patternType = skin.patternType + 1,
                     alpha = snakeAlpha,
                 )
@@ -1170,19 +1497,19 @@ class ArenaGLRenderer(
                     if (isVisible(seg.x, seg.z, seg.radius * 2f)) {
                         val isHead = i == 0
                         val isTail = i == lastIdx && lastIdx >= 2
-                        val growScale = if (i <= 2) 1f + snake.growPulse * 0.14f else 1f
+                        val growScale = if (i <= 2) 1f + snake.growPulse * 0.04f else 1f
                         val lodRadiusBoost = if (!isTail && i > skipTailAfter) 1.14f else 1f
                         val r = seg.radius * (if (isHead) 1.18f else 1f) * growScale * lodRadiusBoost
                         val celebWave = if (isVictoryChamp) sin(timeSec * 6.5f - i * 0.45f) * r * 0.22f + r * 0.16f else 0f
                         val breathWave = if (isHead) {
-                            (if (snake.boosting) 0.06f else 0f) + celebWave
+                            celebWave
                         } else {
                             sin(timeSec * 5.2f - i * 0.52f) * r * 0.045f + celebWave
                         }
                         val y = r * 0.78f + breathWave
                         val bankWeight = if (i <= 4) (1f - i * 0.18f) else 0.20f
                         val rollDeg = snake.bankAngleDeg * bankWeight
-                        val pitchDeg = if (isHead && (snake.boosting || isSpeed)) -5.5f else 0f
+                        val pitchDeg = 0f
                         val segMesh = when {
                             isHead && headGeo != null -> headGeo
                             isTail && tailGeo != null -> tailGeo
@@ -1258,18 +1585,18 @@ class ArenaGLRenderer(
                         if (isVisible(seg.x, seg.z, seg.radius * 2f)) {
                             val isHead = oi == 0
                             val isTail = oi == lastIdx && lastIdx >= 2
-                            val growScale = if (oi <= 2) 1f + snake.growPulse * 0.14f else 1f
+                            val growScale = if (oi <= 2) 1f + snake.growPulse * 0.04f else 1f
                             val lodRadiusBoost = if (!isTail && oi > skipTailAfter) 1.14f else 1f
                             val r = seg.radius * (if (isHead) 1.18f else 1f) * growScale * lodRadiusBoost
                             val breathWave = if (isHead) {
-                                if (snake.boosting) 0.06f else 0f
+                                0f
                             } else {
                                 sin(timeSec * 5.2f - oi * 0.52f) * r * 0.045f
                             }
                             val y = r * 0.78f + breathWave
                             val bankWeight = if (oi <= 4) (1f - oi * 0.18f) else 0.20f
                             val rollDeg = snake.bankAngleDeg * bankWeight
-                            val pitchDeg = if (isHead && snake.boosting) -5.5f else 0f
+                            val pitchDeg = 0f
                             val segMesh = when {
                                 isHead && headGeo != null -> headGeo
                                 isTail && tailGeo != null -> tailGeo
@@ -1298,19 +1625,22 @@ class ArenaGLRenderer(
             if (segs.isNotEmpty()) {
                 val head = segs[0]
                 if (isVisible(head.x, head.z, 3f)) {
-                    val hr = head.radius * 1.18f
-                    val hy = hr * 0.78f + (if (snake.boosting || isSpeed) 0.06f else 0f)
+                    // Lock face details to the EXACT same head position, angle, scale & wave as the head mesh (zero face lag)
+                    val headGrowScale = 1f + snake.growPulse * 0.04f
+                    val hr = head.radius * 1.18f * headGrowScale
+                    val celebWave = if (isVictoryChamp) sin(timeSec * 6.5f) * hr * 0.22f + hr * 0.16f else 0f
+                    val hy = hr * 0.78f + celebWave
                     drawSnakeHeadDetails(
                         headX = head.x,
                         headY = hy,
                         headZ = head.z,
-                        headAngle = snake.angle,
+                        headAngle = head.angle,
                         headRadius = hr,
                         skinId = snake.skinId,
                         eye = eye,
                         acc = acc,
                         timeSec = timeSec,
-                        isBoosting = snake.boosting || isSpeed,
+                        isBoosting = false,
                         animOffset = snake.id * 0.9f,
                     )
                     if (hasActiveSkill) {
@@ -1392,17 +1722,7 @@ class ArenaGLRenderer(
                 )
             }
             "speed" -> {
-                val yawDeg = Math3D.angleRadToYawDeg(headAngle)
-                val backX = headX - cos(headAngle) * headRadius * 0.95f
-                val backZ = headZ - sin(headAngle) * headRadius * 0.95f
-                drawMeshPart(
-                    mesh = torusMesh,
-                    tx = backX, ty = headY, tz = backZ,
-                    rotYDeg = yawDeg, rotXDeg = 90f,
-                    sx = headRadius * 1.48f, sy = headRadius * 0.55f, sz = headRadius * 1.48f,
-                    primary = SKILL_SPEED_RGB, secondary = ZAMO_CYAN_RGB, belly = EYE_CATCHLIGHT_RGB,
-                    metallic = 0.7f, emissive = 1.0f,
-                )
+                // Intentionally clean: no speed jet ring or glowing trail streaks during Speed Surge
             }
             "healing" -> {
                 val pulseR = 1.35f + 0.35f * sin(timeSec * 6.0f)
@@ -2312,5 +2632,23 @@ class ArenaGLRenderer(
         private val UNICORN_PINK_RGB = floatArrayOf(0.96f, 0.28f, 0.76f)
         private val CAT_VIOLET_RGB = floatArrayOf(0.84f, 0.24f, 0.74f)
         private val TIGER_ICE_RGB = floatArrayOf(0.46f, 0.80f, 0.96f)
+        private val LOOT_GLOW_GOLD_RGB = floatArrayOf(1.00f, 0.84f, 0.22f)
+        private val LOOT_GLOW_AMBER_RGB = floatArrayOf(1.00f, 0.62f, 0.08f)
+        private val APPLE_GLOSS_RGB = floatArrayOf(1.00f, 0.56f, 0.52f)
+        private val STRAWBERRY_TIP_RGB = floatArrayOf(1.00f, 0.34f, 0.42f)
+        private val FRIES_TRIM_RGB = floatArrayOf(1.00f, 0.88f, 0.20f)
+        private val ROLL_DARK_RGB = floatArrayOf(0.46f, 0.22f, 0.08f)
+        private val DRAGON_CORE_RGB = floatArrayOf(1.00f, 0.46f, 0.68f)
+        private val CUPCAKE_TOP_RGB = floatArrayOf(1.00f, 0.52f, 0.14f)
+        private val APPLE_BLUSH_RGB = floatArrayOf(1.00f, 0.68f, 0.24f)
+        private val LEAF_LIME_RGB = floatArrayOf(0.42f, 0.94f, 0.26f)
+        private val MANDARIN_GLOW_RGB = floatArrayOf(1.00f, 0.72f, 0.14f)
+        private val GRAPE_SHINE_RGB = floatArrayOf(0.76f, 0.36f, 1.00f)
+        private val BUN_TOAST_RGB = floatArrayOf(0.76f, 0.42f, 0.14f)
+        private val CHEESE_GOLD_RGB = floatArrayOf(1.00f, 0.84f, 0.14f)
+        private val DONUT_PINK_RGB = floatArrayOf(1.00f, 0.42f, 0.72f)
+        private val WATERMELON_RED_RGB = floatArrayOf(1.00f, 0.18f, 0.30f)
+        private val NORI_DARK_RGB = floatArrayOf(0.10f, 0.18f, 0.12f)
+        private val SALMON_GLOSS_RGB = floatArrayOf(1.00f, 0.62f, 0.44f)
     }
 }

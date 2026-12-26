@@ -186,11 +186,17 @@ object AiController {
             val distSq = dx * dx + dz * dz
             if (distSq > maxFoodDistSq) continue
             val dist = kotlin.math.sqrt(distSq)
-            val valueWeight = when (food.type) {
-                FoodType.GOLDEN_FRUIT -> 5.5f
-                FoodType.SNAKE_DROP -> 3.6f
-                FoodType.GOLD_COIN -> 3.0f
-                FoodType.ENERGY_ORB -> 2.8f
+            val valueWeight = when {
+                food.type == FoodType.GOLDEN_FRUIT -> 5.5f
+                food.isDeathLoot -> 4.1f
+                food.type == FoodType.SUSHI -> 4.0f
+                food.type == FoodType.CUPCAKE -> 3.8f
+                food.type == FoodType.SNAKE_DROP -> 3.6f
+                food.type == FoodType.GOLD_COIN -> 3.0f
+                food.type == FoodType.ENERGY_ORB -> 2.8f
+                food.type == FoodType.BURGER || food.type == FoodType.PIZZA || food.type == FoodType.ICE_CREAM -> 2.5f
+                food.type == FoodType.DONUT || food.type == FoodType.WATERMELON -> 2.2f
+                food.type == FoodType.DRAGONFRUIT || food.type == FoodType.CINNAMON_ROLL || food.type == FoodType.FRIES -> 2.0f
                 else -> 1.2f
             }
             val foodAngle = Math3D.directionToAngle(dx, dz)

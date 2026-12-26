@@ -849,7 +849,7 @@ class GameViewModel(
                         )
                     }
                     bluetoothManager.drainLootDropEvents().forEach { loot ->
-                        simulation.spawnRemoteLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId)
+                        simulation.spawnRemoteLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId, loot.spinePoints, loot.lootSizeScale)
                     }
                     simulation.drainBossTransferEvents().forEach { ev ->
                         bluetoothManager.sendBossTransfer(ev.newBossUid, ev.defeatedBossName, ev.killerName)
@@ -859,7 +859,7 @@ class GameViewModel(
                     }
                     if (isHost) {
                         simulation.drainLootDropEvents().forEach { loot ->
-                            bluetoothManager.sendLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId)
+                            bluetoothManager.sendLootDrop(loot.x, loot.z, loot.coinCount, loot.eventId, loot.spinePoints, loot.lootSizeScale)
                         }
                         bluetoothManager.drainGuestPickupClaims().forEach { (id, epoch) ->
                             simulation.applyHostPickupClaim(id, epoch)

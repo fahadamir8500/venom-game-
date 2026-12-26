@@ -167,11 +167,14 @@ class EndlessAndSyncStabilityTest {
         assertTrue("No valid death may drop zero coins (min=$minCoins)", minCoins >= 1)
         assertTrue("High-score death ($maxCoins) must drop more coins than low-score ($minCoins)", maxCoins > minCoins)
 
-        // Verify circular formation around victimB death spot
-        val coinsNearB = sim.foods.filter {
-            it.type == FoodType.GOLD_COIN && hypot(it.x - events.last().x, it.z - events.last().z) <= 6.5f
-        }
-        assertTrue("Circular coin formation must be visible around death location (found ${coinsNearB.size})", coinsNearB.size >= maxCoins)
+        // Verify snake-shaped death loot (all coins spawned as isDeathLoot along the dead snake body, NOT dropped to zero)
+        val deathLootCoins = sim.foods.count { it.type == FoodType.GOLD_COIN && it.isDeathLoot }
+        val totalExpectedCoins = events.sumOf { it.coinCount }
+        assertTrue(
+            "All score-based death loot coins must be present along snake trails (found $deathLootCoins, expected >= $totalExpectedCoins)",
+            deathLootCoins >= totalExpectedCoins,
+        )
+        assertTrue("Death loot must include spine points for BT snake-shaped sync", events.all { it.spinePoints.size >= 4 })
 
         // Verify remote eventId deduplication prevents double loot spawning
         val beforeCount = sim.foods.count { it.type == FoodType.GOLD_COIN }

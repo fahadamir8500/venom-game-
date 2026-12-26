@@ -373,15 +373,25 @@ enum class FoodType(
     val secondaryRgb: FloatArray,
     val isRare: Boolean = false,
 ) {
-    APPLE(15, 0.75f, 0, 0.46f, floatArrayOf(0.92f, 0.16f, 0.18f), floatArrayOf(0.22f, 0.75f, 0.24f)),
-    BANANA(20, 0.90f, 0, 0.50f, floatArrayOf(1.00f, 0.86f, 0.16f), floatArrayOf(0.45f, 0.30f, 0.10f)),
-    STRAWBERRY(25, 1.05f, 0, 0.44f, floatArrayOf(0.95f, 0.12f, 0.34f), floatArrayOf(0.20f, 0.78f, 0.28f)),
-    ORANGE(22, 0.95f, 0, 0.47f, floatArrayOf(1.00f, 0.52f, 0.08f), floatArrayOf(0.24f, 0.72f, 0.20f)),
-    GRAPES(30, 1.25f, 0, 0.52f, floatArrayOf(0.58f, 0.22f, 0.88f), floatArrayOf(0.32f, 0.72f, 0.25f)),
-    GOLDEN_FRUIT(90, 2.50f, 5, 0.60f, floatArrayOf(1.00f, 0.82f, 0.18f), floatArrayOf(1.00f, 0.96f, 0.65f), isRare = true),
-    ENERGY_ORB(45, 1.80f, 1, 0.44f, floatArrayOf(0.05f, 0.90f, 1.00f), floatArrayOf(0.85f, 0.25f, 1.00f), isRare = true),
-    GOLD_COIN(35, 0.40f, 3, 0.48f, floatArrayOf(1.00f, 0.80f, 0.15f), floatArrayOf(1.00f, 0.95f, 0.55f), isRare = true),
-    SNAKE_DROP(28, 1.35f, 1, 0.48f, floatArrayOf(0.20f, 0.95f, 0.75f), floatArrayOf(1.00f, 1.00f, 1.00f), isRare = false);
+    APPLE(15, 0.75f, 0, 0.48f, floatArrayOf(0.94f, 0.16f, 0.20f), floatArrayOf(0.22f, 0.78f, 0.26f)),
+    BANANA(20, 0.90f, 0, 0.52f, floatArrayOf(1.00f, 0.86f, 0.16f), floatArrayOf(0.45f, 0.30f, 0.10f)),
+    STRAWBERRY(25, 1.05f, 0, 0.48f, floatArrayOf(0.96f, 0.12f, 0.26f), floatArrayOf(0.20f, 0.80f, 0.28f)),
+    ORANGE(22, 0.95f, 0, 0.50f, floatArrayOf(1.00f, 0.52f, 0.08f), floatArrayOf(0.24f, 0.76f, 0.22f)),
+    GRAPES(30, 1.25f, 0, 0.52f, floatArrayOf(0.60f, 0.22f, 0.90f), floatArrayOf(0.30f, 0.76f, 0.24f)),
+    FRIES(32, 1.15f, 1, 0.52f, floatArrayOf(1.00f, 0.82f, 0.18f), floatArrayOf(0.90f, 0.14f, 0.16f)),
+    CINNAMON_ROLL(34, 1.20f, 1, 0.54f, floatArrayOf(0.84f, 0.54f, 0.22f), floatArrayOf(0.98f, 0.92f, 0.76f)),
+    DRAGONFRUIT(36, 1.30f, 1, 0.52f, floatArrayOf(0.96f, 0.14f, 0.44f), floatArrayOf(0.24f, 0.82f, 0.28f)),
+    CUPCAKE(42, 1.40f, 1, 0.54f, floatArrayOf(0.98f, 0.96f, 0.92f), floatArrayOf(0.44f, 0.24f, 0.12f), isRare = true),
+    BURGER(40, 1.38f, 1, 0.56f, floatArrayOf(0.88f, 0.56f, 0.20f), floatArrayOf(0.40f, 0.20f, 0.10f)),
+    DONUT(36, 1.28f, 1, 0.54f, floatArrayOf(1.00f, 0.36f, 0.68f), floatArrayOf(0.90f, 0.62f, 0.28f)),
+    PIZZA(38, 1.32f, 1, 0.56f, floatArrayOf(1.00f, 0.78f, 0.22f), floatArrayOf(0.88f, 0.18f, 0.14f)),
+    WATERMELON(32, 1.22f, 0, 0.54f, floatArrayOf(0.98f, 0.22f, 0.32f), floatArrayOf(0.14f, 0.66f, 0.26f)),
+    SUSHI(44, 1.42f, 1, 0.52f, floatArrayOf(0.98f, 0.44f, 0.26f), floatArrayOf(0.96f, 0.96f, 0.94f), isRare = true),
+    ICE_CREAM(38, 1.30f, 1, 0.54f, floatArrayOf(0.32f, 0.92f, 0.78f), floatArrayOf(0.90f, 0.64f, 0.30f)),
+    GOLDEN_FRUIT(90, 2.50f, 5, 0.62f, floatArrayOf(1.00f, 0.82f, 0.18f), floatArrayOf(1.00f, 0.96f, 0.65f), isRare = true),
+    ENERGY_ORB(45, 1.80f, 1, 0.46f, floatArrayOf(0.05f, 0.90f, 1.00f), floatArrayOf(0.85f, 0.25f, 1.00f), isRare = true),
+    GOLD_COIN(35, 0.40f, 3, 0.50f, floatArrayOf(1.00f, 0.80f, 0.15f), floatArrayOf(1.00f, 0.95f, 0.55f), isRare = true),
+    SNAKE_DROP(28, 1.35f, 1, 0.50f, floatArrayOf(0.20f, 0.95f, 0.75f), floatArrayOf(1.00f, 1.00f, 1.00f), isRare = false);
 }
 
 data class SnakeSkin(

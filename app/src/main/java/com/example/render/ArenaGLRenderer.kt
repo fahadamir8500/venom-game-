@@ -243,8 +243,8 @@ class ArenaGLRenderer(
             if (activeMode == RenderSceneMode.SHOP_PREVIEW || activeMode == RenderSceneMode.SKILL_PREVIEW) {
                 renderShopPreview(cfg = cfg, showSkillShowcase = activeMode == RenderSceneMode.SKILL_PREVIEW)
             } else {
-                // Fixed 60 Hz physics accumulator ensures identical game speed across low/mid/high-end devices
-                simulation.stepAccumulated(rawDt)
+                // Fixed 60 Hz physics accumulator with spike clamp prevents stutter spirals on mobile devices
+                simulation.stepAccumulated(rawDt.coerceAtMost(0.05f))
                 renderArena(dt, activeQ)
             }
             if (boundMesh != null) {
@@ -740,7 +740,7 @@ class ArenaGLRenderer(
         sm.bind()
         boundMesh = sm
 
-        GLES20.glUniform1f(sAlphaLoc, 0.34f)
+        GLES20.glUniform1f(sAlphaLoc, 0.40f)
         for (sIdx in simulation.snakes.indices) {
             val snake = simulation.snakes[sIdx]
             if (!snake.alive) continue
@@ -750,8 +750,8 @@ class ArenaGLRenderer(
             var i = 0
             while (i < segs.size) {
                 val seg = segs[i]
-                val s = seg.radius * 1.18f
-                Math3D.setModelMatrix(modelMatrix, seg.x + 0.18f, 0.03f, seg.z + 0.18f, sx = s, sy = 1f, sz = s)
+                val s = seg.radius * 1.20f
+                Math3D.setModelMatrix(modelMatrix, seg.x + 0.19f, 0.03f, seg.z + 0.19f, sx = s, sy = 1f, sz = s)
                 Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
                 GLES20.glUniformMatrix4fv(sMvpLoc, 1, false, mvpMatrix, 0)
                 GLES20.glUniformMatrix4fv(sModelLoc, 1, false, modelMatrix, 0)
@@ -760,22 +760,24 @@ class ArenaGLRenderer(
             }
         }
 
-        GLES20.glUniform1f(sAlphaLoc, 0.28f)
-        for (food in simulation.foods) {
+        GLES20.glUniform1f(sAlphaLoc, 0.32f)
+        val foodsList = simulation.foods
+        for (fIdx in foodsList.indices) {
+            val food = foodsList[fIdx]
             if (!isVisible(food.x, food.z, 1.5f)) continue
-            val s = food.type.radius * food.sizeScale * 1.15f
-            Math3D.setModelMatrix(modelMatrix, food.x + 0.12f, 0.025f, food.z + 0.12f, sx = s, sy = 1f, sz = s)
+            val s = food.type.radius * food.sizeScale * 1.18f
+            Math3D.setModelMatrix(modelMatrix, food.x + 0.13f, 0.025f, food.z + 0.13f, sx = s, sy = 1f, sz = s)
             Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(sMvpLoc, 1, false, mvpMatrix, 0)
             GLES20.glUniformMatrix4fv(sModelLoc, 1, false, modelMatrix, 0)
             sm.drawBound()
         }
 
-        GLES20.glUniform1f(sAlphaLoc, 0.32f)
+        GLES20.glUniform1f(sAlphaLoc, 0.36f)
         for (i in simulation.skillPickups.indices) {
             val pickup = simulation.skillPickups[i]
             if (!pickup.active || !isVisible(pickup.x, pickup.z, 2.5f)) continue
-            Math3D.setModelMatrix(modelMatrix, pickup.x + 0.14f, 0.03f, pickup.z + 0.14f, sx = 1.45f, sy = 1f, sz = 1.45f)
+            Math3D.setModelMatrix(modelMatrix, pickup.x + 0.14f, 0.03f, pickup.z + 0.14f, sx = 1.48f, sy = 1f, sz = 1.48f)
             Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
             GLES20.glUniformMatrix4fv(sMvpLoc, 1, false, mvpMatrix, 0)
             GLES20.glUniformMatrix4fv(sModelLoc, 1, false, modelMatrix, 0)
@@ -1412,6 +1414,40 @@ class ArenaGLRenderer(
                         metallic = 0.6f, emissive = 1.0f,
                     )
                 }
+                SkillType.SCORE_5X -> {
+                    // Rotating golden 5X multiplier medallion (outer ring + crossed star + gem core)
+                    drawMeshPart(
+                        mesh = torusMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        rotYDeg = spinDeg * 1.25f, rotXDeg = 20f,
+                        sx = 0.64f, sy = 0.20f, sz = 0.64f,
+                        primary = GOLD_ORB_A, secondary = EYE_CATCHLIGHT_RGB, belly = LOOT_GLOW_AMBER_RGB,
+                        metallic = 0.94f, emissive = 0.96f,
+                    )
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        rotYDeg = spinDeg * 1.5f, rotZDeg = 45f,
+                        sx = 0.18f, sy = 0.88f, sz = 0.18f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.88f, emissive = 1.0f,
+                    )
+                    drawMeshPart(
+                        mesh = cylinderMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        rotYDeg = spinDeg * 1.5f, rotZDeg = -45f,
+                        sx = 0.18f, sy = 0.88f, sz = 0.18f,
+                        primary = col, secondary = EYE_CATCHLIGHT_RGB, belly = col,
+                        metallic = 0.88f, emissive = 1.0f,
+                    )
+                    drawMeshPart(
+                        mesh = sphereMesh,
+                        tx = pickup.x, ty = py, tz = pickup.z,
+                        sx = 0.30f, sy = 0.30f, sz = 0.30f,
+                        primary = EYE_CATCHLIGHT_RGB, secondary = GOLD_ORB_A, belly = LOOT_GLOW_GOLD_RGB,
+                        metallic = 0.95f, emissive = 1.0f,
+                    )
+                }
                 SkillType.MYSTERY -> {
                     // Glowing Golden Question Mark (?) floating mystery pickup
                     drawMeshPart(
@@ -1733,6 +1769,25 @@ class ArenaGLRenderer(
                     sx = headRadius * pulseR, sy = headRadius * 0.35f, sz = headRadius * pulseR,
                     primary = SKILL_HEAL_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = SKILL_HEAL_RGB,
                     metallic = 0.4f, emissive = 0.96f,
+                )
+            }
+            "score_5x" -> {
+                val pulseR = 1.48f + 0.22f * sin(timeSec * 7.2f)
+                drawMeshPart(
+                    mesh = torusMesh,
+                    tx = headX, ty = headY * 0.58f, tz = headZ,
+                    rotYDeg = timeSec * 165f,
+                    sx = headRadius * pulseR, sy = headRadius * 0.26f, sz = headRadius * pulseR,
+                    primary = GOLD_ORB_A, secondary = EYE_CATCHLIGHT_RGB, belly = LOOT_GLOW_AMBER_RGB,
+                    metallic = 0.94f, emissive = 0.95f,
+                )
+                drawMeshPart(
+                    mesh = torusMesh,
+                    tx = headX, ty = headY + headRadius * 0.45f, tz = headZ,
+                    rotYDeg = -timeSec * 140f, rotXDeg = 22f,
+                    sx = headRadius * 1.18f, sy = headRadius * 0.16f, sz = headRadius * 1.18f,
+                    primary = LOOT_GLOW_GOLD_RGB, secondary = EYE_CATCHLIGHT_RGB, belly = GOLD_ORB_A,
+                    metallic = 0.92f, emissive = 0.92f,
                 )
             }
         }

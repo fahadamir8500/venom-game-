@@ -658,10 +658,10 @@ class ArenaSimulation(
             maxPlayerLength = max(maxPlayerLength, player.displayLength)
         }
         soundCallbacks?.onSkillActivated(skill)
-        killFeedText = if (skill == SkillType.HEALING) {
-            "HEALED! +MASS BOOST"
-        } else {
-            "${skill.shortLabel.uppercase()} ACTIVATED!"
+        killFeedText = when (skill) {
+            SkillType.HEALING -> "HEALED! +MASS BOOST"
+            SkillType.SCORE_5X -> "5X SCORE BOOST ACTIVE!"
+            else -> "${skill.shortLabel.uppercase()} ACTIVATED!"
         }
         killFeedTimer = 1.7f
         repeat(16) {
@@ -901,7 +901,13 @@ class ArenaSimulation(
                 )
                 remote.activeSkillId = rp.resolvedActiveSkill()
                 remote.activeSkillTimer = if (remote.activeSkillId.isNotBlank()) 1f else 0f
-                remote.activeSkillPower = if (remote.activeSkillId == SkillType.FAT.id) 1.48f else 1f
+                remote.activeSkillPower = when (remote.activeSkillId) {
+                    SkillType.FAT.id -> 1.48f
+                    SkillType.SPEED.id -> 1.32f
+                    SkillType.GHOST.id -> 1.12f
+                    SkillType.SCORE_5X.id -> 5.0f
+                    else -> 1f
+                }
                 remote.resetAt(rx, rz, rAng, 5.0f)
                 remote.score = rp.score.toInt()
                 remote.kills = rp.kills.toInt()
@@ -1013,6 +1019,7 @@ class ArenaSimulation(
                 SkillType.FAT.id -> 1.48f
                 SkillType.SPEED.id -> 1.32f
                 SkillType.GHOST.id -> 1.12f
+                SkillType.SCORE_5X.id -> 5.0f
                 else -> 1f
             }
             val rx = rp.posX.toFloat()
@@ -1142,6 +1149,7 @@ class ArenaSimulation(
             entity.activeSkillPower = when (bossSkill) {
                 SkillType.FAT.id -> 1.48f
                 SkillType.SPEED.id -> 1.30f
+                SkillType.SCORE_5X.id -> 5.0f
                 else -> 1f
             }
             val jumpDist = Math3D.dist(entity.headX - rx, entity.headZ - rz)
@@ -1557,6 +1565,17 @@ class ArenaSimulation(
             if (lastEndResult?.victory == true) {
                 victoryDanceTime += dt
             }
+            if (killFeedTimer > 0f) {
+                killFeedTimer = (killFeedTimer - dt).coerceAtLeast(0f)
+                if (killFeedTimer == 0f) killFeedText = null
+            }
+            if (bossDefeatedBannerTimer > 0f) {
+                bossDefeatedBannerTimer = (bossDefeatedBannerTimer - dt).coerceAtLeast(0f)
+                if (bossDefeatedBannerTimer == 0f) {
+                    bossDefeatedBannerText = null
+                    bossDefeatedLabelActive = false
+                }
+            }
             updateParticles(dt)
             return
         }
@@ -1832,7 +1851,8 @@ class ArenaSimulation(
                     } else {
                         1.0f
                     }
-                    val gainedPoints = kotlin.math.round(food.type.points * rewardScale).toInt().coerceAtLeast(food.type.points.coerceAtMost(10))
+                    val basePoints = kotlin.math.round(food.type.points * rewardScale).toInt().coerceAtLeast(food.type.points.coerceAtMost(10))
+                    val gainedPoints = basePoints * scoreMultiplierFor(snake)
                     val gainedMass = food.type.massGain * rewardScale
                     snake.mass = (snake.mass + gainedMass).coerceAtMost(210f)
                     snake.boostEnergy = (snake.boostEnergy + if (food.type.isRare) 18f else 8f).coerceAtMost(100f)
@@ -2053,6 +2073,9 @@ class ArenaSimulation(
             }
         }
     }
+
+    private fun scoreMultiplierFor(snake: SnakeEntity): Int =
+        if (snake.activeSkillTimer > 0f && snake.activeSkillId == SkillType.SCORE_5X.id) 5 else 1
 
     private fun triggerScorePopup(snake: SnakeEntity, deltaPoints: Int) {
         if (isShowcaseMode || deltaPoints <= 0) return
@@ -2340,10 +2363,10 @@ class ArenaSimulation(
         lastDefeatedBossName = defeatedBossName
         val bannerText = "$killerDisplayName Defeated the BOSS!"
         bossDefeatedBannerText = bannerText
-        bossDefeatedBannerTimer = 3.0f
+        bossDefeatedBannerTimer = 2.8f
         bossDefeatedLabelActive = true
         killFeedText = bannerText
-        killFeedTimer = 3.0f
+        killFeedTimer = 2.8f
         if (emitSyncEvent && gameMode == GameMode.BLUETOOTH_MULTIPLAYER && pendingBossEvents.size < 8) {
             pendingBossEvents.addLast(BossTransferEvent(newBoss.uid, defeatedBossName, killerDisplayName))
         }
@@ -2362,7 +2385,8 @@ class ArenaSimulation(
         } else ""
         if (killer != null) {
             killer.kills += 1
-            val bounty = if (victimWasBoss) 500 else 150
+            val baseBounty = if (victimWasBoss) 500 else 150
+            val bounty = baseBounty * scoreMultiplierFor(killer)
             killer.score += bounty
             if (killer.isPlayer && !isShowcaseMode) {
                 triggerScorePopup(killer, bounty)
@@ -2378,7 +2402,7 @@ class ArenaSimulation(
                     emitSyncEvent = true,
                 )
             } else if (killer.isPlayer && !isShowcaseMode) {
-                killFeedText = "KO ${victim.name.uppercase()} +150"
+                killFeedText = "KO ${victim.name.uppercase()} +$bounty"
                 killFeedTimer = 1.7f
             } else if (!isShowcaseMode && (gameMode.isMultiplayer || gameMode == GameMode.ARENA_BATTLE) && killFeedTimer <= 0.4f) {
                 killFeedText = "${victim.name.uppercase()} OUT • $aliveAfter LEFT"
@@ -2388,10 +2412,10 @@ class ArenaSimulation(
             victim.isBoss = false
             lastDefeatedBossName = rawBossName
             bossDefeatedBannerText = "$rawBossName BOSS DEFEATED!"
-            bossDefeatedBannerTimer = 3.0f
+            bossDefeatedBannerTimer = 2.8f
             bossDefeatedLabelActive = false
             killFeedText = "$rawBossName BOSS DEFEATED!"
-            killFeedTimer = 3.0f
+            killFeedTimer = 2.8f
         } else if (!isShowcaseMode && !victim.isPlayer && (gameMode.isMultiplayer || gameMode == GameMode.ARENA_BATTLE) && killFeedTimer <= 0.4f) {
             killFeedText = "${victim.name.uppercase()} OUT • $aliveAfter LEFT"
             killFeedTimer = 1.6f
@@ -3007,7 +3031,7 @@ class ArenaSimulation(
 
     companion object {
         const val BOSS_UID = "ai_boss"
-        const val PICKUP_POOL_SIZE = 6
+        const val PICKUP_POOL_SIZE = 7
         const val FIXED_DT = 1f / 60f
         const val MAX_SUBSTEPS_PER_FRAME = 6
         const val MIN_DEATH_LOOT_SCALE = 0.72f

@@ -226,6 +226,15 @@ enum class SkillType(
         accentHex = 0xFF4ADE80,
         accentRgb = floatArrayOf(0.28f, 0.90f, 0.48f),
     ),
+    SCORE_5X(
+        id = "score_5x",
+        displayName = "5X Score Boost",
+        shortLabel = "5X",
+        description = "Multiplies all food, loot, coin, and elimination points by 5x.",
+        unlockCost = 150,
+        accentHex = 0xFFFFB300,
+        accentRgb = floatArrayOf(1.00f, 0.72f, 0.08f),
+    ),
     MYSTERY(
         id = "mystery",
         displayName = "Mystery Box",
@@ -268,6 +277,7 @@ object SkillCatalog {
             SkillType.FAT -> 5.5f + (lvl - 1) * 1.1f
             SkillType.SPEED -> 4.5f + (lvl - 1) * 1.0f
             SkillType.HEALING -> 5.2f + (lvl - 1) * 1.0f
+            SkillType.SCORE_5X -> 8.5f + (lvl - 1) * 1.2f
             SkillType.MYSTERY -> 0f
         }
         val cooldown = when (skill) {
@@ -277,6 +287,7 @@ object SkillCatalog {
             SkillType.FAT -> 18f - (lvl - 1) * 1.2f
             SkillType.SPEED -> 15f - (lvl - 1) * 1.1f
             SkillType.HEALING -> 18f - (lvl - 1) * 1.2f
+            SkillType.SCORE_5X -> 20f - (lvl - 1) * 1.4f
             SkillType.MYSTERY -> 0f
         }
         val mult = when (skill) {
@@ -286,6 +297,7 @@ object SkillCatalog {
             SkillType.FAT -> 1.38f + (lvl - 1) * 0.10f
             SkillType.SPEED -> 1.28f + (lvl - 1) * 0.06f
             SkillType.HEALING -> 3.0f + (lvl - 1) * 0.9f
+            SkillType.SCORE_5X -> 5.0f
             SkillType.MYSTERY -> 1f
         }
         val (label, valueText) = when (skill) {
@@ -295,6 +307,7 @@ object SkillCatalog {
             SkillType.FAT -> "Body Scale" to "${String.format(java.util.Locale.US, "%.2f", mult)}x"
             SkillType.SPEED -> "Surge Speed" to "+${((mult - 1f) * 100f).toInt()}%"
             SkillType.HEALING -> "Mass Restore" to "+${String.format(java.util.Locale.US, "%.1f", mult)}x"
+            SkillType.SCORE_5X -> "Score Multi" to "${mult.toInt()}X"
             SkillType.MYSTERY -> "Random Skill" to "100%"
         }
         return SkillLevelStats(

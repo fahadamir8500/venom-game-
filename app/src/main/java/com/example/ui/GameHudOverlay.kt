@@ -392,6 +392,51 @@ fun GameplayScreen(
                     .padding(top = 4.dp),
             )
 
+            // Active 5X Score Multiplier live countdown pill (compact & non-blocking)
+            val isScore5xActive = !isPaused &&
+                hud.matchResult == null &&
+                hud.activeSkillId == SkillType.SCORE_5X.id &&
+                hud.activeSkillRemainingSec > 0.05f
+            AnimatedVisibility(
+                visible = isScore5xActive,
+                enter = fadeIn(animationSpec = tween(180)) + scaleIn(initialScale = 0.80f, animationSpec = tween(220)),
+                exit = fadeOut(animationSpec = tween(260)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (!hud.bossDefeatedBannerText.isNullOrBlank()) 44.dp else 6.dp),
+            ) {
+                val remSec = ceil(hud.activeSkillRemainingSec.toDouble()).toInt().coerceAtLeast(1)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0x9E261A00),
+                    border = BorderStroke(1.dp, Color(0xCCFFC107)),
+                    modifier = Modifier.testTag("score_5x_active_badge"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = skillIcon(SkillType.SCORE_5X),
+                            contentDescription = "5X Score Multiplier Active",
+                            tint = Color(0xFFFFD54F),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "5X SCORE • ${remSec}s",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.7.sp,
+                            ),
+                            color = Color(0xFFFFE082),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
             // Controls Layer (when alive & unpaused) OR Spectator Deck (when eliminated in Battle Royale)
             if (!isPaused && hud.matchResult == null) {
                 if (hud.isSpectating) {
@@ -733,6 +778,7 @@ private fun SkillSlotHudButton(
                 SkillType.MAGNET -> "MAGNET"
                 SkillType.FAT -> "FAT"
                 SkillType.HEALING -> "HEAL"
+                SkillType.SCORE_5X -> "5X"
                 SkillType.MYSTERY -> "MYSTERY"
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1072,16 +1118,16 @@ private fun BossDefeatedToast(
     AnimatedVisibility(
         visible = !message.isNullOrBlank(),
         enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.94f, animationSpec = tween(220)),
-        exit = fadeOut(animationSpec = tween(260)),
+        exit = fadeOut(animationSpec = tween(420)),
         modifier = modifier,
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(max = 228.dp)
+                .widthIn(max = 224.dp)
                 .testTag("boss_defeated_toast"),
             shape = RoundedCornerShape(10.dp),
-            color = Color(0x780B1220),
-            border = BorderStroke(0.9.dp, Color(0x99FFC845)),
+            color = Color(0x660A101C),
+            border = BorderStroke(0.8.dp, Color(0x88FFC845)),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),

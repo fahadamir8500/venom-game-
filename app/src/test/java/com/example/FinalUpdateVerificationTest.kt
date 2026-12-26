@@ -347,7 +347,11 @@ class FinalUpdateVerificationTest {
                 val cur = SkillCatalog.statsFor(skill, lvl)
                 assertTrue("$skill duration should rise at lv $lvl", cur.durationSec > prev.durationSec)
                 assertTrue("$skill cooldown should drop at lv $lvl", cur.cooldownSec < prev.cooldownSec)
-                assertTrue("$skill power should rise at lv $lvl", cur.powerMultiplier > prev.powerMultiplier)
+                if (skill == SkillType.SCORE_5X) {
+                    assertEquals("SCORE_5X power must stay 5x at lv $lvl", 5.0f, cur.powerMultiplier, 0.001f)
+                } else {
+                    assertTrue("$skill power should rise at lv $lvl", cur.powerMultiplier > prev.powerMultiplier)
+                }
                 prev = cur
             }
             assertNotNull(SkillCatalog.upgradeCostCoins(skill, 0))

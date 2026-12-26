@@ -723,6 +723,7 @@ class SoundEngine {
             SkillType.FAT -> 523.25
             SkillType.SPEED -> 783.99
             SkillType.HEALING -> 698.46
+            SkillType.SCORE_5X -> 987.77
             SkillType.MYSTERY -> 880.00
         }
         enqueueVoices(
@@ -761,6 +762,11 @@ class SoundEngine {
                 SynthVoice(0, ms(120), 523.25, 659.25, 0.21, style = 1, pan = -0.22),
                 SynthVoice(ms(60), ms(180), 659.25, 783.99, 0.21, style = 1, pan = 0.22),
                 SynthVoice(ms(120), ms(280), 1046.50, 1050.0, 0.22, style = 1, pan = 0.0),
+            )
+            SkillType.SCORE_5X -> enqueueVoices(
+                SynthVoice(0, ms(95), 523.25, 659.25, 0.22, style = 1, pan = -0.25),
+                SynthVoice(ms(55), ms(110), 659.25, 783.99, 0.22, style = 1, pan = 0.0),
+                SynthVoice(ms(110), ms(260), 1046.50, 1318.51, 0.24, style = 1, pan = 0.25),
             )
             SkillType.MYSTERY -> enqueueVoices(
                 SynthVoice(0, ms(100), 587.33, 880.0, 0.22, style = 1, pan = -0.18),

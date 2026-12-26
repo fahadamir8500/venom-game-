@@ -414,29 +414,32 @@ void main() {
         localSpecBoost = mix(0.88, 1.15, 1.0 - blackMask);
     }
 
-    // 3-point commercial studio illumination: warm key, cool fill, floor bounce, Fresnel rim
+    // 3-point commercial studio illumination: warm key, cool fill, floor bounce, clearcoat gloss & Fresnel rim
     vec3 H = normalize(L + V);
-    float diff = max(dot(N, L), 0.0);
+    float ndl = max(dot(N, L), 0.0);
+    float diff = smoothstep(0.0, 1.0, ndl * 0.92 + 0.08);
     float fillDiff = max(dot(N, fillL), 0.0);
     float hemi = 0.5 + 0.5 * N.y;
-    float groundAo = mix(0.62, 1.0, smoothstep(0.0, 0.46, vWorldPos.y));
-    float floorBounce = smoothstep(0.0, -0.75, N.y) * 0.16;
+    float groundAo = mix(0.56, 1.0, smoothstep(0.0, 0.52, vWorldPos.y));
+    float floorBounce = smoothstep(0.0, -0.78, N.y) * 0.20;
 
-    vec3 ambient = uAmbientColor * mix(0.60, 1.22, hemi) * groundAo * baseColor;
-    vec3 fillLight = mix(uAmbientColor, uLightColor, 0.35) * fillDiff * 0.30 * baseColor;
-    vec3 bounceLight = mix(uAmbientColor, uColorSecondary, 0.40) * floorBounce * baseColor;
+    vec3 ambient = uAmbientColor * mix(0.54, 1.24, hemi) * groundAo * baseColor;
+    vec3 fillLight = mix(uAmbientColor, uLightColor, 0.32) * fillDiff * 0.34 * baseColor;
+    vec3 bounceLight = mix(uAmbientColor, uColorSecondary, 0.42) * floorBounce * baseColor;
 
-    float shininess = mix(30.0, 108.0, uMetallic);
-    float specStrength = mix(0.32, 1.12, uMetallic) * localSpecBoost;
+    float shininess = mix(36.0, 128.0, uMetallic);
+    float specStrength = mix(0.38, 1.22, uMetallic) * localSpecBoost;
     float spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
+    float clearcoat = pow(max(dot(N, H), 0.0), 96.0) * mix(0.18, 0.36, uMetallic);
 
-    // Crisp Fresnel rim highlight separates snake cleanly from floor at any camera height
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.6);
-    vec3 rimCol = mix(uLightColor, uColorSecondary, 0.52) * rim * (0.38 + uEmissive * 0.55);
+    // Crisp Fresnel rim highlight separates snakes & glossy foods cleanly from floor at any camera height
+    float fresnel = 1.0 - max(dot(N, V), 0.0);
+    float rim = pow(fresnel, 2.5);
+    vec3 rimCol = mix(uLightColor, uColorSecondary, 0.48) * rim * (0.44 + uEmissive * 0.50);
 
-    vec3 diffuse = uLightColor * diff * baseColor * 0.92 * mix(0.84, 1.0, groundAo);
-    vec3 specular = uLightColor * mix(vec3(1.0), baseColor, uMetallic * 0.58) * spec;
-    vec3 emissive = baseColor * (uEmissive + patternGlow * 0.52);
+    vec3 diffuse = uLightColor * diff * baseColor * 0.96 * mix(0.80, 1.0, groundAo);
+    vec3 specular = uLightColor * (mix(vec3(1.0), baseColor, uMetallic * 0.52) * spec + vec3(clearcoat));
+    vec3 emissive = baseColor * (uEmissive + patternGlow * 0.54);
 
     vec3 finalRgb = ambient + diffuse + fillLight + bounceLight + specular + rimCol + emissive;
     gl_FragColor = vec4(finalRgb, uAlpha);

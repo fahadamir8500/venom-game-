@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Help
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Healing
@@ -77,6 +78,7 @@ internal fun skillIcon(skill: SkillType): ImageVector = when (skill) {
     SkillType.FAT -> Icons.Filled.ZoomOutMap
     SkillType.SPEED -> Icons.Filled.Bolt
     SkillType.HEALING -> Icons.Filled.Healing
+    SkillType.SCORE_5X -> Icons.Filled.AutoAwesome
     SkillType.MYSTERY -> Icons.AutoMirrored.Filled.Help
 }
 
